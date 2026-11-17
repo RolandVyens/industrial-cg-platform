@@ -696,8 +696,6 @@ static void wm_window_title_text(wmWindowManager *wm,
       product_version, sizeof(product_version), IFACE_("Industrial CG Platform"));
   win_title.append(fmt::format(" - {}", product_version));
 
-  win_title.append(StringRef(" — Blender "));
-  win_title.append(StringRef(BKE_blender_version_string()));
 }
 
 static void wm_window_title_state_refresh(wmWindowManager *wm, wmWindow *win)

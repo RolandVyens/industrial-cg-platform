@@ -53,6 +53,14 @@ const char *BKE_blender_version_string();
 /** As above but does not show patch version. */
 const char *BKE_blender_version_string_compact();
 
+/** User-facing non-localized product display version. */
+const char *BKE_blender_product_version_string();
+
+/** Format a product display version with a caller-provided brand translation. */
+void BKE_blender_product_version_string_from_brand(char *str_buff,
+                                                 size_t str_buff_maxncpy,
+                                                 const char *brand);
+
 /** Returns true when version cycle is alpha, otherwise (beta, rc) returns false. */
 bool BKE_blender_version_is_alpha();
 
