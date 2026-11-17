@@ -1339,6 +1339,13 @@ PropertyScaleType RNA_property_ui_scale(PropertyRNA *prop)
   }
 }
 
+bool RNA_property_collection_search_keep_order(PropertyRNA *prop)
+{
+  prop = rna_ensure_property(prop);
+  return prop->type == PROP_COLLECTION &&
+         (prop->flag_internal & PROP_INTERN_COLLECTION_SEARCH_KEEP_ORDER) != 0;
+}
+
 int RNA_property_flag(PropertyRNA *prop)
 {
   return rna_ensure_property(prop)->flag;

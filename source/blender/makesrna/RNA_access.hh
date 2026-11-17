@@ -286,6 +286,8 @@ PropertySubType RNA_property_subtype(PropertyRNA *prop);
 PropertyUnit RNA_property_unit(PropertyRNA *prop);
 PropertyScaleType RNA_property_ui_scale(PropertyRNA *prop);
 int RNA_property_flag(PropertyRNA *prop);
+/** Whether collection-search initial results retain source order. */
+bool RNA_property_collection_search_keep_order(PropertyRNA *prop);
 int RNA_property_override_flag(PropertyRNA *prop);
 /**
  * Get the tags set for \a prop as int bit-field.

@@ -9877,7 +9877,7 @@ void RNA_def_scene(BlenderRNA *brna)
 
   /* Layer and Collections */
   prop = RNA_def_property(srna, "view_layers", PROP_COLLECTION, PROP_NONE);
-  RNA_def_property_flag(prop, PROP_COLLECTION_SEARCH_KEEP_ORDER);
+  RNA_def_property_collection_search_keep_order(prop);
   RNA_def_property_collection_sdna(prop, nullptr, "view_layers", nullptr);
   RNA_def_property_struct_type(prop, "ViewLayer");
   RNA_def_property_ui_text(prop, "View Layers", "");

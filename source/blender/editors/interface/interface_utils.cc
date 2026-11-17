@@ -442,9 +442,8 @@ void rna_collection_search_update_fn(
 {
   RNACollectionSearch *data = static_cast<RNACollectionSearch *>(arg);
   const int target_flag = RNA_property_flag(data->target_prop);
-  const int search_flag = data->search_prop ? RNA_property_flag(data->search_prop) : 0;
   const bool keep_initial_collection_order =
-      is_first && ((search_flag & PROP_COLLECTION_SEARCH_KEEP_ORDER) != 0);
+      is_first && data->search_prop && RNA_property_collection_search_keep_order(data->search_prop);
   const bool is_ptr_target = (RNA_property_type(data->target_prop) == PROP_POINTER);
   /* For non-pointer properties, UI code acts entirely based on the item's name. So the name has to
    * match the RNA name exactly. So only for pointer properties, the name can be modified to add

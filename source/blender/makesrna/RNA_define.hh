@@ -457,6 +457,8 @@ void RNA_def_property_collection_sdna(PropertyRNA *prop,
                                       const char *lengthpropname);
 
 void RNA_def_property_flag(PropertyRNA *prop, PropertyFlag flag);
+/** Keep initial collection-search results in source order. Only valid for collections. */
+void RNA_def_property_collection_search_keep_order(PropertyRNA *prop);
 void RNA_def_property_clear_flag(PropertyRNA *prop, PropertyFlag flag);
 void RNA_def_property_override_flag(PropertyRNA *prop, PropertyOverrideFlag flag);
 void RNA_def_property_override_clear_flag(PropertyRNA *prop, PropertyOverrideFlag flag);

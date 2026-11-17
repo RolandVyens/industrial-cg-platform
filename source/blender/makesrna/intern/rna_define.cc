@@ -1393,6 +1393,12 @@ PropertyRNA *RNA_def_property(StructOrFunctionRNA *cont_,
   return prop;
 }
 
+void RNA_def_property_collection_search_keep_order(PropertyRNA *prop)
+{
+  BLI_assert(prop->type == PROP_COLLECTION);
+  prop->flag_internal |= PROP_INTERN_COLLECTION_SEARCH_KEEP_ORDER;
+}
+
 void RNA_def_property_flag(PropertyRNA *prop, PropertyFlag flag)
 {
   switch (prop->type) {

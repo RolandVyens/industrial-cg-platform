@@ -395,13 +395,6 @@ enum PropertyFlag : uint32_t {
    */
   PROP_TEXTEDIT_UPDATE = (1u << 31),
 
-  /* Collection search UI. */
-  /**
-   * Keep initial collection-search UI results in source collection order instead of
-   * alphabetically re-sorting them. Useful when the collection order is user-visible state.
-   */
-  PROP_COLLECTION_SEARCH_KEEP_ORDER = (1 << 13),
-
   /* icon */
   PROP_ICONS_CONSECUTIVE = (1 << 12),
   PROP_ICONS_REVERSE = (1 << 8),

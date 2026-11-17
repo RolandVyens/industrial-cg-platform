@@ -64,6 +64,8 @@ enum PropertyFlagIntern : int16_t {
    * See also #StructFlag::STRUCT_RNA_DEFINITION for details.
    */
   PROP_INTERN_RNA_DEFINITION = (1 << 7),
+  /** Keep collection-search initial results in source order, independently of Undo flags. */
+  PROP_INTERN_COLLECTION_SEARCH_KEEP_ORDER = (1 << 8),
 };
 ENUM_OPERATORS(PropertyFlagIntern)
 
