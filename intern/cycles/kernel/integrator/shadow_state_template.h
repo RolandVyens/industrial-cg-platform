@@ -35,11 +35,18 @@ KERNEL_STRUCT_MEMBER(shadow_path, uint8_t, visibility, KERNEL_FEATURE_PATH_TRACI
 KERNEL_STRUCT_MEMBER(shadow_path, uint32_t, flag, KERNEL_FEATURE_PATH_TRACING)
 /* Throughput. */
 KERNEL_STRUCT_MEMBER(shadow_path, PackedSpectrum, throughput, KERNEL_FEATURE_PATH_TRACING)
-/* Throughput for shadow pass. */
+/* Throughput for additive AO or Shadow Color. GPU allocation can use the runtime scene flag. */
+#ifdef KERNEL_STRUCT_MEMBER_RUNTIME_SHADOW_COLOR
+KERNEL_STRUCT_MEMBER_RUNTIME_SHADOW_COLOR(shadow_path,
+                                          PackedSpectrum,
+                                          unshadowed_throughput,
+                                          KERNEL_FEATURE_AO_ADDITIVE)
+#else
 KERNEL_STRUCT_MEMBER(shadow_path,
                      PackedSpectrum,
                      unshadowed_throughput,
-                     KERNEL_FEATURE_AO_ADDITIVE)
+                     KERNEL_FEATURE_PATH_TRACING)
+#endif
 /* Ratio of throughput to distinguish diffuse / glossy / transmission render passes. */
 KERNEL_STRUCT_MEMBER(shadow_path, PackedSpectrum, pass_diffuse_weight, KERNEL_FEATURE_LIGHT_PASSES)
 KERNEL_STRUCT_MEMBER(shadow_path, PackedSpectrum, pass_glossy_weight, KERNEL_FEATURE_LIGHT_PASSES)

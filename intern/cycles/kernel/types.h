@@ -1316,6 +1316,11 @@ enum KernelBVHLayout {
                    BVH_LAYOUT_MULTI_EMBREEGPU_EMBREE,
 };
 
+enum KernelIntegratorLightFlag {
+  KERNEL_INTEGRATOR_LIGHT_MIS = (1 << 0),
+  KERNEL_INTEGRATOR_SHADOW_COLOR = (1 << 1),
+};
+
 /* Specialized struct that can become constants in dynamic compilation. */
 #define KERNEL_STRUCT_BEGIN(name, parent) struct ccl_align(16) name {
 #define KERNEL_STRUCT_END(name) \
@@ -1517,8 +1522,9 @@ struct KernelLight {
   int object_id;
   float max_bounces;
   float strength[3];
+  float shadow_color[3];
   int use_caustics;
-  int pad;
+  int pad[2];
   union {
     KernelSpotLight spot;
     KernelAreaLight area;

@@ -1675,6 +1675,7 @@ class CYCLES_LIGHT_PT_settings(CyclesButtonsPanel, Panel):
         sub = col.column(align=True)
         sub.active = not (light.type == 'AREA' and clamp.is_portal)
         sub.prop(light, "use_shadow", text="Cast Shadow")
+        sub.prop(light, "shadow_color", text="Shadow Color")
         sub.prop(clamp, "use_multiple_importance_sampling", text="Multiple Importance")
         if use_mnee(context):
             sub.prop(clamp, "is_caustics_light", text="Shadow Caustics")
@@ -1877,6 +1878,9 @@ class CYCLES_WORLD_PT_settings_surface(CyclesButtonsPanel, Panel):
         sub.prop(cworld, "max_bounces")
         sub.prop(cworld, "is_caustics_light", text="Shadow Caustics")
         sub.prop(cworld, "use_shadows", text="Cast Shadow")
+        shadow_col = sub.column()
+        shadow_col.active = cworld.use_shadows
+        shadow_col.prop(cworld, "shadow_color", text="Shadow Color")
 
 
 class CYCLES_WORLD_PT_settings_volume(CyclesButtonsPanel, Panel):

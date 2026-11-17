@@ -10,6 +10,7 @@ from bpy.props import (
     CollectionProperty,
     EnumProperty,
     FloatProperty,
+    FloatVectorProperty,
     IntProperty,
     PointerProperty,
     StringProperty,
@@ -1267,6 +1268,15 @@ class CyclesWorldSettings(bpy.types.PropertyGroup):
         description="Generate approximate caustics in shadows of refractive surfaces. "
         "Lights, caster and receiver objects must have shadow caustics options set to enable this",
         default=False,
+    )
+    shadow_color: FloatVectorProperty(
+        name="Shadow Color",
+        description="Color of shadows cast by the world background light",
+        subtype='COLOR',
+        size=3,
+        min=0.0, max=1.0,
+        default=(0.0, 0.0, 0.0),
+        update=update_world,
     )
     sampling_method: EnumProperty(
         name="Sampling Method",

@@ -199,7 +199,9 @@ set(SRC_KERNEL_INTEGRATOR_HEADERS
   integrator/shade_volume.h
   integrator/shade_dedicated_light.h
   integrator/shadow_catcher.h
+  integrator/shadow_color.h
   integrator/shadow_linking.h
+  integrator/shadow_state.h
   integrator/shadow_state_template.h
   integrator/state_flow.h
   integrator/state.h

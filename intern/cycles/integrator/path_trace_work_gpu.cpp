@@ -16,11 +16,12 @@
 #include "util/string.h"
 
 #include "kernel/device/gpu/block_sizes.h"
+#include "kernel/integrator/shadow_state.h"
 #include "kernel/types.h"
 
 CCL_NAMESPACE_BEGIN
 
-static size_t estimate_single_state_size(const uint kernel_features)
+static size_t estimate_single_state_size(const uint kernel_features, const bool use_shadow_color)
 {
   size_t state_size = 0;
 
@@ -43,6 +44,10 @@ static size_t estimate_single_state_size(const uint kernel_features)
 
 #define KERNEL_STRUCT_ARRAY_MEMBER(parent_struct, type, name, feature) \
   state_size += (KernelFeatureRequest(feature).test(kernel_features)) ? sizeof(type) : 0;
+#define KERNEL_STRUCT_MEMBER_RUNTIME_SHADOW_COLOR(parent_struct, type, name, feature) \
+  state_size += shadow_state_unshadowed_throughput_is_needed(kernel_features, use_shadow_color) ? \
+                    sizeof(type) : \
+                    0;
 #define KERNEL_STRUCT_END(name) \
   (void)array_index; \
   break; \
@@ -68,6 +73,7 @@ static size_t estimate_single_state_size(const uint kernel_features)
 #undef KERNEL_STRUCT_MEMBER
 #undef KERNEL_STRUCT_MEMBER_PACKED
 #undef KERNEL_STRUCT_ARRAY_MEMBER
+#undef KERNEL_STRUCT_MEMBER_RUNTIME_SHADOW_COLOR
 #undef KERNEL_STRUCT_END
 #undef KERNEL_STRUCT_END_ARRAY
 #undef KERNEL_STRUCT_VOLUME_STACK_SIZE
@@ -113,19 +119,23 @@ void PathTraceWorkGPU::alloc_integrator_soa()
    * allocations, so we check for equality. */
   const int requested_volume_stack_size = device_scene_->data.volume_stack_size;
   const uint kernel_features = device_scene_->data.kernel_features;
+  const bool use_shadow_color = device_scene_->data.integrator.light_flags &
+                                KERNEL_INTEGRATOR_SHADOW_COLOR;
   if (integrator_state_soa_kernel_features_ == kernel_features &&
+      integrator_state_soa_use_shadow_color_ == use_shadow_color &&
       integrator_state_soa_volume_stack_size_ >= requested_volume_stack_size)
   {
     return;
   }
   integrator_state_soa_kernel_features_ = kernel_features;
+  integrator_state_soa_use_shadow_color_ = use_shadow_color;
   integrator_state_soa_volume_stack_size_ = max(integrator_state_soa_volume_stack_size_,
                                                 requested_volume_stack_size);
 
   /* Determine the number of path states. Deferring this for as long as possible allows the
    * back-end to make better decisions about memory availability. */
   if (max_num_paths_ == 0) {
-    const size_t single_state_size = estimate_single_state_size(kernel_features);
+    const size_t single_state_size = estimate_single_state_size(kernel_features, use_shadow_color);
 
     max_num_paths_ = queue_->num_concurrent_states(single_state_size);
     min_num_active_main_paths_ = queue_->num_concurrent_busy_states(single_state_size);
@@ -142,8 +152,8 @@ void PathTraceWorkGPU::alloc_integrator_soa()
    * TODO: store float3 in separate XYZ arrays. */
 #define KERNEL_STRUCT_BEGIN(name) \
   for (int array_index = 0;; array_index++) {
-#define KERNEL_STRUCT_MEMBER(parent_struct, type, name, feature) \
-  if ((KernelFeatureRequest(feature).test(kernel_features)) && \
+#define KERNEL_STRUCT_MEMBER_IMPL(parent_struct, type, name, condition) \
+  if ((condition) && \
       (integrator_state_gpu_.parent_struct.name == nullptr)) \
   { \
     string name_str = string_printf("%sintegrator_state_" #parent_struct "_" #name, \
@@ -155,6 +165,15 @@ void PathTraceWorkGPU::alloc_integrator_soa()
            sizeof(array->device_pointer)); \
     integrator_state_soa_.emplace_back(std::move(array)); \
   }
+#define KERNEL_STRUCT_MEMBER(parent_struct, type, name, feature) \
+  KERNEL_STRUCT_MEMBER_IMPL( \
+      parent_struct, type, name, KernelFeatureRequest(feature).test(kernel_features))
+#define KERNEL_STRUCT_MEMBER_RUNTIME_SHADOW_COLOR(parent_struct, type, name, feature) \
+  KERNEL_STRUCT_MEMBER_IMPL( \
+      parent_struct, \
+      type, \
+      name, \
+      shadow_state_unshadowed_throughput_is_needed(kernel_features, use_shadow_color))
 #ifdef __INTEGRATOR_GPU_PACKED_STATE__
 #  define KERNEL_STRUCT_MEMBER_PACKED(parent_struct, type, name, feature) \
     if ((KernelFeatureRequest(feature).test(kernel_features))) { \
@@ -203,6 +222,8 @@ void PathTraceWorkGPU::alloc_integrator_soa()
 #undef KERNEL_STRUCT_BEGIN
 #undef KERNEL_STRUCT_BEGIN_PACKED
 #undef KERNEL_STRUCT_MEMBER
+#undef KERNEL_STRUCT_MEMBER_IMPL
+#undef KERNEL_STRUCT_MEMBER_RUNTIME_SHADOW_COLOR
 #undef KERNEL_STRUCT_MEMBER_PACKED
 #undef KERNEL_STRUCT_ARRAY_MEMBER
 #undef KERNEL_STRUCT_END

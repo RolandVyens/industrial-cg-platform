@@ -9,6 +9,7 @@
 
 #include "kernel/bvh/bvh.h"
 
+#include "kernel/integrator/shadow_color.h"
 #include "kernel/integrator/state.h"
 #include "kernel/integrator/state_flow.h"
 #include "kernel/integrator/state_util.h"
@@ -157,6 +158,7 @@ ccl_device void integrator_intersect_shadow(KernelGlobals kg, IntegratorShadowSt
   integrator_state_read_shadow_ray_self(state, &ray);
   /* Compute visibility. */
   const uint visibility = integrate_intersect_shadow_visibility(state);
+  const uint32_t path_flag = INTEGRATOR_STATE(state, shadow_path, flag);
 
 #ifdef __TRANSPARENT_SHADOWS__
   /* TODO: compile different kernels depending on this? Especially for OptiX
@@ -169,6 +171,20 @@ ccl_device void integrator_intersect_shadow(KernelGlobals kg, IntegratorShadowSt
 #endif
 
   if (opaque_hit) {
+    const Spectrum shadow_color = integrator_shadow_color(
+        kg,
+        state,
+        path_flag,
+        kernel_data.integrator.light_flags & KERNEL_INTEGRATOR_SHADOW_COLOR);
+    /* If the light has a non-zero shadow color, redirect to shade_shadow even on opaque hits.
+     * Set throughput to zero to signal full occlusion; shade_shadow applies tint. */
+    if (!is_zero(shadow_color)) {
+      INTEGRATOR_STATE_WRITE(state, shadow_path, throughput) = zero_spectrum();
+      INTEGRATOR_STATE_WRITE(state, shadow_path, packed_num_hits) = 0;
+      integrator_shadow_path_next(
+          state, DEVICE_KERNEL_INTEGRATOR_INTERSECT_SHADOW, DEVICE_KERNEL_INTEGRATOR_SHADE_SHADOW);
+      return;
+    }
     /* Hit an opaque surface, shadow path ends here. */
     integrator_shadow_path_terminate(state, DEVICE_KERNEL_INTEGRATOR_INTERSECT_SHADOW);
     return;

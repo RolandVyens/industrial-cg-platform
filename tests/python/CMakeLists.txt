@@ -1142,6 +1142,20 @@ if(TEST_SRC_DIR_EXISTS)
   )
 endif()
 
+if(WITH_CYCLES)
+  add_blender_test_impl(
+    shadow_color
+    ""
+    "${TEST_BLENDER_EXE}"
+    --background
+    --console-crash-handler
+    --factory-startup
+    --python-exit-code 1
+    --python ${CMAKE_CURRENT_LIST_DIR}/shadow_color_tests.py
+  )
+
+endif()
+
 if(WITH_GPU_COMPOSITOR_TESTS AND TEST_SRC_DIR_EXISTS)
   set(compositor_tests
     input

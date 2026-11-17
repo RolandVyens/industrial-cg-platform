@@ -98,6 +98,7 @@ NODE_ABSTRACT_DEFINE(Light)
   SOCKET_COLOR(strength, "Strength", one_float3());
 
   SOCKET_BOOLEAN(cast_shadow, "Cast Shadow", true);
+  SOCKET_COLOR(shadow_color, "Shadow Color", zero_float3());
   SOCKET_BOOLEAN(use_mis, "Use Mis", false);
   SOCKET_BOOLEAN(use_caustics, "Shadow Caustics", false);
 
@@ -408,6 +409,12 @@ bool Light::has_contribution(const Scene *scene, const Object *object)
   return !is_zero(effective_shader->emission_estimate);
 }
 
+bool light_uses_shadow_color(const Light *light)
+{
+  return light != nullptr && light->get_is_enabled() && light->get_cast_shadow() &&
+         !is_zero(light->get_shadow_color());
+}
+
 Shader *Light::get_shader() const
 {
   return (used_shaders.empty()) ? nullptr : static_cast<Shader *>(used_shaders[0]);
@@ -480,6 +487,7 @@ void Light::copy_to_kernel(KernelLight *klight,
   klight->object_id = object->index;
   klight->max_bounces = max_bounces;
   copy_v3_v3(klight->strength, strength);
+  copy_v3_v3(klight->shadow_color, shadow_color);
   klight->use_caustics = use_caustics;
 }
 
@@ -545,7 +553,10 @@ void LightManager::test_enabled_lights(Scene *scene)
      */
     Shader *shader = scene->background->get_shader(scene);
     for (BackgroundLight *light : background_lights) {
-      light->is_enabled = has_portal || (light->use_mis && shader->has_surface_spatial_varying);
+      light->is_enabled = has_portal ||
+                          (light->use_mis &&
+                           (shader->has_surface_spatial_varying ||
+                            !is_zero(light->get_shadow_color())));
       if (light->is_enabled) {
         background_enabled = true;
         background_resolution = light->get_map_resolution();
@@ -1420,7 +1431,7 @@ void LightManager::device_update_lights(DeviceScene *dscene, Scene *scene)
 {
   KernelIntegrator *kintegrator = &dscene->data.integrator;
   kintegrator->use_light_tree = scene->integrator->get_use_light_tree();
-  kintegrator->use_light_mis = scene->use_light_mis();
+  kintegrator->light_flags = scene->use_light_mis() ? KERNEL_INTEGRATOR_LIGHT_MIS : 0;
 
   /* Create KernelLight for every portal and enabled light in the scene. */
   count_lights(kintegrator, scene);
@@ -1441,6 +1452,9 @@ void LightManager::device_update_lights(DeviceScene *dscene, Scene *scene)
     }
     else if (light->is_enabled) {
       light->copy_to_kernel(klights + light_index, scene, object);
+      if (light_uses_shadow_color(light)) {
+        kintegrator->light_flags |= KERNEL_INTEGRATOR_SHADOW_COLOR;
+      }
       light_index++;
     }
   }

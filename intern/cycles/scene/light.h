@@ -35,6 +35,7 @@ class Light : public Geometry {
   NODE_SOCKET_API(float3, strength)
 
   NODE_SOCKET_API(bool, cast_shadow)
+  NODE_SOCKET_API(float3, shadow_color)
   NODE_SOCKET_API(bool, use_mis)
   NODE_SOCKET_API(bool, use_caustics)
 
@@ -182,6 +183,8 @@ class BackgroundLight : public Light {
   NODE_SOCKET_API(int, map_resolution)
   NODE_SOCKET_API(float, average_radiance)
 };
+
+bool light_uses_shadow_color(const Light *light);
 
 class LightManager {
  public:
