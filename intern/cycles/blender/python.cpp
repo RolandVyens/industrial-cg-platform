@@ -28,6 +28,9 @@
 
 #include "GPU_state.hh"
 
+#include "BKE_global.hh"
+#include "BLI_threads.h"
+
 #include "DNA_screen_types.h"
 
 #include "scene/osl.h"
@@ -800,6 +803,24 @@ static PyObject *maketx_func(PyObject * /*self*/, PyObject *args, PyObject *keyw
 #  endif
 #endif
 
+static PyObject *debug_deep_request_cancel_func(PyObject * /*self*/, PyObject * /*args*/)
+{
+  const char *enabled = getenv("CYCLES_EXPERIMENTAL_DEEP_TEST_CANCEL");
+  if (!enabled || strcmp(enabled, "1") != 0) {
+    PyErr_SetString(PyExc_RuntimeError, "Deep render cancellation testing is not enabled");
+    return nullptr;
+  }
+  if (!blender::BLI_thread_is_main()) {
+    PyErr_SetString(PyExc_RuntimeError, "Deep render cancellation must be requested on the main thread");
+    return nullptr;
+  }
+
+  /* Exercise the native render-job cancellation path from an opt-in UI test timer.
+   * Window.event_simulate() bypasses the GHOST key path that sets this same flag. */
+  blender::G.is_break = true;
+  Py_RETURN_NONE;
+}
+
 static PyMethodDef methods[] = {
     {"init", init_func, METH_VARARGS, ""},
     {"exit", exit_func, METH_VARARGS, ""},
@@ -825,6 +846,7 @@ static PyMethodDef methods[] = {
     /* Debugging routines */
     {"debug_flags_update", debug_flags_update_func, METH_VARARGS, ""},
     {"debug_flags_reset", debug_flags_reset_func, METH_NOARGS, ""},
+    {"debug_deep_request_cancel", debug_deep_request_cancel_func, METH_NOARGS, ""},
 
     /* Statistics. */
     {"enable_print_stats", enable_print_stats_func, METH_NOARGS, ""},

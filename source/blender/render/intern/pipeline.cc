@@ -9,10 +9,11 @@
 #include <fmt/format.h>
 
 #include <cerrno>
+#include <cmath>
 #include <cstddef>
 #include <cstdlib>
-#include <cstring>
 #include <forward_list>
+#include <limits>
 #include <memory>
 
 #include "DNA_anim_types.h"
@@ -30,6 +31,7 @@
 #include "BLI_fileops.h"
 #include "BLI_listbase.h"
 #include "BLI_map.hh"
+#include "BLI_memory_utils.hh"
 #include "BLI_mutex.hh"
 #include "BLI_rect.h"
 #include "BLI_set.hh"
@@ -54,6 +56,7 @@
 #include "BKE_layer.hh"
 #include "BKE_main.hh"
 #include "BKE_node_legacy_types.hh"
+#include "BKE_node.hh"
 #include "BKE_node_runtime.hh"
 #include "BKE_pointcache.h"
 #include "BKE_report.hh"
@@ -78,7 +81,9 @@
 #include "MOV_write.hh"
 
 #include "RE_compositor.hh"
+#include "RE_deep_data.hh"
 #include "RE_engine.h"
+#include "RE_deep_output.hh"
 #include "RE_pipeline.h"
 
 #include "SEQ_relations.hh"
@@ -1006,11 +1011,38 @@ static void render_result_disprect_to_full_resolution(Render *re)
   re->recty = re->winy;
 }
 
+static bool render_result_has_display_window(const RenderResult *render_result)
+{
+  if (!render_result) {
+    return false;
+  }
+
+  for (const RenderView &render_view : render_result->views) {
+    if (render_view.ibuf && flag_is_set(render_view.ibuf->flags, ImBufFlags::HasDisplayWindow)) {
+      return true;
+    }
+  }
+
+  for (const RenderLayer &render_layer : render_result->layers) {
+    for (const RenderPass &render_pass : render_layer.passes) {
+      if (render_pass.ibuf && flag_is_set(render_pass.ibuf->flags, ImBufFlags::HasDisplayWindow)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
 static void render_result_uncrop(Render *re)
 {
   /* when using border render with crop disabled, insert render result into
    * full size with black pixels outside */
   if (re->result && (re->r.mode & R_BORDER)) {
+    if (render_result_has_display_window(re->result)) {
+      return;
+    }
+
     if ((re->r.mode & R_CROP) == 0) {
       RenderResult *rres;
 
@@ -1097,6 +1129,13 @@ static void do_render_compositor_scene(Render *re, Scene *sce, int cfra)
   /* still unsure entity this... */
   resc->main = re->main;
   resc->scene = sce;
+
+  /* The parent compositor owns consumers that may target this Scene. Keep the
+   * authored tree/key source alive only for this synchronous engine invocation;
+   * persistent child renders must not retain it for an unrelated later render. */
+  Scene *previous_deep_output_scene = resc->deep_output_scene;
+  resc->deep_output_scene = re->deep_output_scene ? re->deep_output_scene : re->scene;
+  BLI_SCOPED_DEFER([&]() { resc->deep_output_scene = previous_deep_output_scene; });
 
   RE_display_share(resc, re);
 
@@ -1282,6 +1321,11 @@ static void do_render_compositor(Render *re)
 
         compositor::RenderContext compositor_render_context;
         compositor_render_context.is_animation_render = re->flag & R_ANIMATION;
+        /* Pass deep EXR data from RenderResult to compositor context for File Output node. */
+        if (re->result && re->result->deep_data) {
+          compositor_render_context.set_deep_data(
+              re->result->deep_data, re->result->deep_width, re->result->deep_height);
+        }
         for (RenderView &rv : re->result->views) {
           RE_compositor_execute(*re,
                                 *re->main,
@@ -1293,6 +1337,24 @@ static void do_render_compositor(Render *re)
                                 needed_outputs);
         }
         compositor_render_context.save_file_outputs(re->pipeline_scene_eval);
+        const std::string output_error = compositor_render_context.output_error();
+        if (!output_error.empty()) {
+          BKE_report(re->reports, RPT_ERROR, output_error.c_str());
+          G.is_break = true;
+        }
+      }
+    }
+  }
+
+  /* Join canonical Deep consumers even when a node was skipped or rejected before writing. */
+  if (re->result) {
+    for (RenderLayer &layer : re->result->layers) {
+      if (layer.deep_data && layer.deep_data->canonical_source) {
+        std::string error;
+        if (!layer.deep_data->canonical_source->finish(error)) {
+          BKE_report(re->reports, RPT_ERROR, error.c_str());
+          G.is_break = true;
+        }
       }
     }
   }
@@ -1652,6 +1714,54 @@ static int check_valid_camera(const Main &bmain,
   return true;
 }
 
+static void foreach_deep_exr_output(const bNodeTree *node_tree,
+                                    const Scene &default_scene,
+                                    const bNodeInstanceKey parent_key,
+                                    FunctionRef<void(const RenderDeepOutputConsumer &)> callback)
+{
+  if (!node_tree) {
+    return;
+  }
+
+  node_tree->ensure_topology_cache();
+  for (const bNode *node : node_tree->nodes_by_type("CompositorNodeOutputFile"_ustr)) {
+    if (node->is_muted() || !node->storage) {
+      continue;
+    }
+    /* Check node format for DEEP_EXR. */
+    const NodeCompositorFileOutput *storage = static_cast<const NodeCompositorFileOutput *>(
+        node->storage);
+    const Scene *target = nullptr;
+    int view_layer = 0;
+    bool alpha_only = false;
+    if (storage->format.imtype == R_IMF_IMTYPE_DEEP_EXR &&
+        bke::compositor::deep_output_target_from_node(
+            *node, default_scene, &target, &view_layer, &alpha_only))
+    {
+      callback({uint64_t(bke::node_instance_key(parent_key, node_tree, node).value) + 1,
+                target,
+                view_layer,
+                storage->format.exr_codec,
+                storage->format.depth == R_IMF_CHAN_DEPTH_16,
+                alpha_only,
+                storage->format.deep_merge_tolerance,
+                storage->format.deep_alpha_merge_tolerance,
+                storage->format.views_format});
+    }
+  }
+
+  for (const bNode *node : node_tree->group_nodes()) {
+    if (node->is_muted() || !node->id) {
+      continue;
+    }
+
+    foreach_deep_exr_output(reinterpret_cast<const bNodeTree *>(node->id),
+                            default_scene,
+                            bke::node_instance_key(parent_key, node_tree, node),
+                            callback);
+  }
+}
+
 static bool node_tree_has_exr_output(const bNodeTree *node_tree)
 {
   if (!node_tree) {
@@ -1716,6 +1826,80 @@ static bool scene_has_compositor_output(Scene *scene)
   }
 
   return bke::compositor::node_tree_has_linked_file_output(scene->compositing_node_group);
+}
+
+bool RE_scene_has_deep_exr_file_output(Scene *scene)
+{
+  if (!scene) {
+    return false;
+  }
+  if (!(scene->r.scemode & R_DOCOMP)) {
+    return false;
+  }
+  if (!scene->compositing_node_group) {
+    return false;
+  }
+  bool found = false;
+  RE_scene_foreach_deep_exr_file_output(scene,
+                                        [&](const RenderDeepOutputConsumer &) { found = true; });
+  return found;
+}
+
+bool RE_scene_deep_exr_file_output_min_alpha_tolerance(Scene *scene, float *minimum)
+{
+  if (!minimum || !scene || !(scene->r.scemode & R_DOCOMP) || !scene->compositing_node_group) {
+    return false;
+  }
+  *minimum = std::numeric_limits<float>::infinity();
+  bool found = false;
+  RE_scene_foreach_deep_exr_file_output(scene, [&](const RenderDeepOutputConsumer &output) {
+    found = true;
+    const float alpha = output.alpha_tolerance;
+    *minimum = std::isfinite(alpha) && alpha >= 0 ? std::min(*minimum, alpha) :
+                                                    std::numeric_limits<float>::quiet_NaN();
+  });
+  return found;
+}
+
+void RE_scene_foreach_deep_exr_file_output(
+    Scene *scene, FunctionRef<void(const RenderDeepOutputConsumer &)> callback)
+{
+  if (!scene || !(scene->r.scemode & R_DOCOMP) || !scene->compositing_node_group)
+    return;
+  foreach_deep_exr_output(
+      scene->compositing_node_group, *scene, bke::NODE_INSTANCE_KEY_BASE, callback);
+}
+
+void RE_engine_foreach_deep_exr_file_output(
+    const RenderEngine *engine,
+    Scene *scene,
+    FunctionRef<void(const RenderDeepOutputConsumer &)> callback)
+{
+  /* Preserve local consumers and add only the active compositor invocation's
+   * external consumers. Enumerating Main would capture unrelated/dead outputs. */
+  RE_scene_foreach_deep_exr_file_output(scene, callback);
+  Scene *owner = engine && engine->re ? engine->re->deep_output_scene : nullptr;
+  if (owner && owner != scene) {
+    RE_scene_foreach_deep_exr_file_output(owner, [&](const RenderDeepOutputConsumer &output) {
+      if (output.scene == scene) {
+        callback(output);
+      }
+    });
+  }
+}
+
+bool RE_scene_has_exr_file_output(Scene *scene)
+{
+  if (!scene) {
+    return false;
+  }
+  if (!(scene->r.scemode & R_DOCOMP)) {
+    return false;
+  }
+  if (!scene->compositing_node_group) {
+    return false;
+  }
+  return node_tree_has_exr_output(scene->compositing_node_group);
 }
 
 /* Identify if the compositor can run on the GPU. Currently, this only checks if the compositor is

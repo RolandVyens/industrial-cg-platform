@@ -172,6 +172,14 @@ class MultiDevice : public Device {
     return bvh_layout_mask;
   }
 
+  void set_deep_bounded_policy(const uint32_t policy) override
+  {
+    Device::set_deep_bounded_policy(policy);
+    for (SubDevice &sub : devices) {
+      sub.device->set_deep_bounded_policy(policy);
+    }
+  }
+
   bool load_kernels(const uint kernel_features) override
   {
     for (SubDevice &sub : devices) {

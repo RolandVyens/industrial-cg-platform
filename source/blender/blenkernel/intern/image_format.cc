@@ -115,7 +115,12 @@ void BKE_image_format_media_type_set(ImageFormatData *format,
 
 void BKE_image_format_set(ImageFormatData *imf, ID *owner_id, const char imtype)
 {
+  const char previous_imtype = imf->imtype;
   imf->imtype = imtype;
+
+  if (imtype == R_IMF_IMTYPE_DEEP_EXR && previous_imtype != R_IMF_IMTYPE_DEEP_EXR) {
+    imf->exr_codec = R_IMF_EXR_CODEC_ZIPS;
+  }
 
   /* Update media type in case it doesn't match the new imtype. Note that normally, one would use
    * the BKE_image_format_media_type_set function to set the media type, but that function itself
@@ -208,7 +213,7 @@ eImbFileType BKE_imtype_to_ftype(const char imtype, ImbFormatOptions *r_options)
   if (imtype == R_IMF_IMTYPE_TIFF) {
     return IMB_FTYPE_TIF;
   }
-  if (ELEM(imtype, R_IMF_IMTYPE_OPENEXR, R_IMF_IMTYPE_MULTILAYER)) {
+  if (ELEM(imtype, R_IMF_IMTYPE_OPENEXR, R_IMF_IMTYPE_MULTILAYER, R_IMF_IMTYPE_DEEP_EXR)) {
     return IMB_FTYPE_OPENEXR;
   }
 #ifdef WITH_IMAGE_CINEON
@@ -340,6 +345,7 @@ bool BKE_imtype_requires_linear_float(const char imtype)
     case R_IMF_IMTYPE_RADHDR:
     case R_IMF_IMTYPE_OPENEXR:
     case R_IMF_IMTYPE_MULTILAYER:
+    case R_IMF_IMTYPE_DEEP_EXR:
       return true;
   }
   return false;
@@ -359,6 +365,7 @@ char BKE_imtype_valid_channels(const char imtype)
     case R_IMF_IMTYPE_TIFF:
     case R_IMF_IMTYPE_OPENEXR:
     case R_IMF_IMTYPE_MULTILAYER:
+    case R_IMF_IMTYPE_DEEP_EXR:
     case R_IMF_IMTYPE_DDS:
     case R_IMF_IMTYPE_JP2:
     case R_IMF_IMTYPE_DPX:
@@ -395,6 +402,7 @@ eImageFormatDepth BKE_imtype_valid_depths(const char imtype)
     case R_IMF_IMTYPE_TIFF:
       return R_IMF_CHAN_DEPTH_8 | R_IMF_CHAN_DEPTH_16;
     case R_IMF_IMTYPE_OPENEXR:
+    case R_IMF_IMTYPE_DEEP_EXR:
       return R_IMF_CHAN_DEPTH_16 | R_IMF_CHAN_DEPTH_32;
     case R_IMF_IMTYPE_MULTILAYER:
       return R_IMF_CHAN_DEPTH_16 | R_IMF_CHAN_DEPTH_32;
@@ -488,6 +496,9 @@ char BKE_imtype_from_arg(const char *imtype_arg)
   if (STREQ(imtype_arg, "MULTILAYER")) {
     return R_IMF_IMTYPE_MULTILAYER;
   }
+  if (STREQ(imtype_arg, "DEEP_EXR")) {
+    return R_IMF_IMTYPE_DEEP_EXR;
+  }
 #ifdef WITH_FFMPEG
   if (STREQ(imtype_arg, "FFMPEG")) {
     return R_IMF_IMTYPE_FFMPEG;
@@ -555,7 +566,7 @@ static int image_path_ext_from_imformat_impl(const char imtype,
   else if (imtype == R_IMF_IMTYPE_PSD) {
     r_ext[ext_num++] = ".psd";
   }
-  else if (ELEM(imtype, R_IMF_IMTYPE_OPENEXR, R_IMF_IMTYPE_MULTILAYER)) {
+  else if (ELEM(imtype, R_IMF_IMTYPE_OPENEXR, R_IMF_IMTYPE_MULTILAYER, R_IMF_IMTYPE_DEEP_EXR)) {
     r_ext[ext_num++] = ".exr";
   }
 #ifdef WITH_IMAGE_CINEON
@@ -796,7 +807,7 @@ void BKE_image_format_to_imbuf(ImBuf *ibuf, const ImageFormatData *imf)
       ibuf->foptions.flag |= TIF_COMPRESS_PACKBITS;
     }
   }
-  else if (ELEM(imtype, R_IMF_IMTYPE_OPENEXR, R_IMF_IMTYPE_MULTILAYER)) {
+  else if (ELEM(imtype, R_IMF_IMTYPE_OPENEXR, R_IMF_IMTYPE_MULTILAYER, R_IMF_IMTYPE_DEEP_EXR)) {
     ibuf->ftype = IMB_FTYPE_OPENEXR;
     if (imf->depth == R_IMF_CHAN_DEPTH_16) {
       ibuf->foptions.flag |= OPENEXR_HALF;

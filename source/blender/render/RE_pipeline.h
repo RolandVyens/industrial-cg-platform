@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include "BLI_function_ref.hh"
+
 #include "DNA_ID.h"
 #include "DNA_listBase.h"
 #include "DNA_vec_types.h"
@@ -28,6 +30,7 @@ struct MovieWriter;
 struct Main;
 struct Object;
 struct RenderData;
+struct RenderDeepData;
 struct RenderResult;
 struct ReportList;
 struct Scene;
@@ -97,6 +100,13 @@ struct RenderLayer {
   int rectx, recty;
 
   ListBaseT<RenderPass> passes;
+
+  /* Deep EXR data for compositor passthrough (final render only).
+   * Owned by RenderLayer when deep_data_owned is true.
+   * See RenderDeepData::pixels for sample layout. */
+  RenderDeepData *deep_data = nullptr;
+  int deep_width = 0, deep_height = 0;
+  bool deep_data_owned = false; /* If true, free deep_data on destruction. */
 };
 
 struct RenderResult {
@@ -154,6 +164,13 @@ struct RenderResult {
   struct StampData *stamp_data = nullptr;
 
   bool passes_allocated = false;
+
+  /* Deep EXR data for compositor passthrough (final render only).
+   * Non-owning pointer to the most recent RenderLayer deep data.
+   * See RenderLayer::deep_data for per-layer ownership and layout. */
+  RenderDeepData *deep_data = nullptr;
+  int deep_width = 0, deep_height = 0;
+  bool deep_data_owned = false; /* If true, free deep_data on destruction. */
 };
 
 struct RenderStats {
@@ -235,6 +252,7 @@ void RE_FreeUnusedGPUResources();
  * Get results and statistics.
  */
 void RE_FreeRenderResult(struct RenderResult *rr);
+void RE_render_result_passes_allocated_ensure(struct RenderResult *rr);
 /**
  * If you want to know exactly what has been done.
  */
@@ -512,6 +530,25 @@ bool RE_is_rendering_allowed(const Main &bmain,
                              struct ViewLayer *single_layer,
                              struct Object *camera_override,
                              struct ReportList *reports);
+
+/**
+ * Check if scene has any compositor File Output nodes set to Deep EXR format.
+ * Used by Cycles to know when to generate deep data for compositor passthrough.
+ */
+bool RE_scene_has_deep_exr_file_output(struct Scene *scene);
+struct RenderDeepOutputConsumer {
+  uint64_t source_key = 0;
+  const Scene *scene = nullptr;
+  int view_layer_id = 0, compression = 0;
+  bool half = false, alpha_only = false;
+  float depth_tolerance = 0, alpha_tolerance = 0;
+  int views_format = 0;
+};
+void RE_scene_foreach_deep_exr_file_output(
+    Scene *scene, FunctionRef<void(const RenderDeepOutputConsumer &)> callback);
+/** Minimum authored alpha tolerance among reachable valid Deep outputs; no default floor. */
+bool RE_scene_deep_exr_file_output_min_alpha_tolerance(struct Scene *scene, float *minimum);
+bool RE_scene_has_exr_file_output(struct Scene *scene);
 
 bool RE_allow_render_generic_object(struct Object *ob);
 

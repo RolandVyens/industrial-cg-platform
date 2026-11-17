@@ -146,6 +146,11 @@ CCL_NAMESPACE_BEGIN
 #define __VISIBILITY_FLAG__
 #define __SVM__
 
+/* Deep EXR output - accumulates per-pixel samples with depth. */
+#if !defined(__DEEP_BOUNDED_POLICY__) || __DEEP_BOUNDED_POLICY__ == 0
+#  define __DEEP_OUTPUT__
+#endif
+
 /* Device specific features */
 
 #ifdef WITH_OSL

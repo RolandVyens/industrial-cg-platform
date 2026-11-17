@@ -52,6 +52,8 @@ set(SRC
 
   IMB_cache.hh
   IMB_colormanagement.hh
+  IMB_deep_sample.hh
+  IMB_deep_sample_merge.hh
   IMB_imbuf.hh
   IMB_imbuf_enums.h
   IMB_imbuf_types.hh
@@ -132,6 +134,8 @@ add_library(bf::imbuf ALIAS bf_imbuf)
 
 if(WITH_GTESTS)
   set(TEST_SRC
+    tests/IMB_deep_sample_merge_test.cc
+    tests/IMB_openexr_deep_test.cc
     tests/IMB_scaling_test.cc
     tests/IMB_transform_test.cc
   )

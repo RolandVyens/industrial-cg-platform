@@ -144,6 +144,9 @@ class DeviceInfo {
 /* Device */
 
 class Device {
+ protected:
+  uint32_t deep_bounded_policy_ = 0;
+
   friend class device_sub_ptr;
 
  protected:
@@ -179,6 +182,12 @@ class Device {
   }
   virtual void set_error(const string &error);
   virtual BVHLayoutMask get_bvh_layout_mask(const uint kernel_features) const = 0;
+  /* Query device memory info if available. Returns total/free as zero if unsupported. */
+  virtual void get_device_memory_info(size_t &total, size_t &free)
+  {
+    total = 0;
+    free = 0;
+  }
 
   /* statistics */
   Stats &stats;
@@ -188,7 +197,22 @@ class Device {
   /* constant memory */
   virtual void const_copy_to(const char *name, void *host, const size_t size) = 0;
 
+  /* Checked cleanup after a joined native producer, even with a prior logical error.
+   * Unsupported backends cannot acknowledge restoration. Never clears a device error. */
+  virtual bool restore_integrator_state(void * /*host*/, const size_t /*size*/)
+  {
+    return false;
+  }
+
   /* load/compile kernels, must be called before adding tasks */
+  /* Frozen before any kernel or frame work is admitted. No DeviceKernel IDs
+   * are added for physical module variants. */
+  virtual void set_deep_bounded_policy(const uint32_t policy)
+  {
+    deep_bounded_policy_ = policy;
+  }
+  uint32_t deep_bounded_policy() const { return deep_bounded_policy_; }
+
   virtual bool load_kernels(uint /*kernel_features*/)
   {
     return true;

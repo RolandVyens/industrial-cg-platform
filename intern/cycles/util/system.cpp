@@ -17,6 +17,7 @@
 #  include "util/windows.h"
 #elif defined(__APPLE__)
 #  include <cstdint>
+#  include <mach/mach.h>
 #  include <sys/ioctl.h>
 #  include <sys/resource.h>
 #  include <sys/sysctl.h>
@@ -243,6 +244,31 @@ bool system_cpu_support_avx2()
 }
 
 #endif
+
+size_t system_available_ram()
+{
+#ifdef _WIN32
+  MEMORYSTATUSEX ram = {};
+  ram.dwLength = sizeof(ram);
+  return GlobalMemoryStatusEx(&ram) ? size_t(ram.ullAvailPhys) : 0;
+#elif defined(__APPLE__)
+  const mach_port_t host = mach_host_self();
+  vm_size_t page_size = 0;
+  vm_statistics64_data_t stats = {};
+  mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+  const bool ok = host_page_size(host, &page_size) == KERN_SUCCESS &&
+                  host_statistics64(host, HOST_VM_INFO64, (host_info64_t)&stats, &count) ==
+                      KERN_SUCCESS;
+  mach_port_deallocate(mach_task_self(), host);
+  /* Free pages alone form a conservative subset of available physical memory. */
+  return ok ? size_t(stats.free_count) * size_t(page_size) : 0;
+#elif defined(_SC_AVPHYS_PAGES)
+  const long page_size = sysconf(_SC_PAGESIZE), pages = sysconf(_SC_AVPHYS_PAGES);
+  return page_size > 0 && pages > 0 ? size_t(page_size) * size_t(pages) : 0;
+#else
+  return 0;
+#endif
+}
 
 size_t system_physical_ram()
 {

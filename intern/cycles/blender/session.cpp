@@ -2,8 +2,18 @@
  *
  * SPDX-License-Identifier: Apache-2.0 */
 
-#include <cstdlib>
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
 
+#include "BKE_image_format.hh"
+#include "BKE_main.hh"
+#include "BKE_path_templates.hh"
+#include "BKE_report.hh"
+#include "BKE_scene.hh"
+#include "BLI_listbase.h"
+#include "DNA_layer_types.h"
 #include "DEG_depsgraph_query.hh"
 #include "DNA_screen_types.h"
 #include "DNA_space_types.h"
@@ -24,15 +34,28 @@
 #include "scene/stats.h"
 
 #include "session/buffers.h"
+#include "session/deep_buffers.h"
+#include "session/deep_frame_pipeline.h"
 #include "session/session.h"
+
+#include "IMB_imbuf.hh"
+#include "IMB_imbuf_types.hh"
+#include "IMB_openexr.hh"
+#include "RE_deep_data.hh"
+#include "RE_deep_output.hh"
+#include "RE_pipeline.h"
 
 #include "util/hash.h"
 #include "util/log.h"
 #include "util/murmurhash.h"
 #include "util/path.h"
 #include "util/progress.h"
+#include "util/system.h"
 #include "util/time.h"
+#include "util/vector.h"
 
+#include "blender/deep_frame_output.h"
+#include "kernel/integrator/deep_bounded_schema.h"
 #include "blender/display_driver.h"
 #include "blender/output_driver.h"
 #include "blender/session.h"
@@ -40,6 +63,245 @@
 #include "blender/util.h"
 
 CCL_NAMESPACE_BEGIN
+
+namespace {
+
+bool image_format_is_exr_overscan_target(const blender::ImageFormatData &image_format)
+{
+  return ELEM(image_format.imtype,
+              blender::R_IMF_IMTYPE_OPENEXR,
+              blender::R_IMF_IMTYPE_MULTILAYER,
+              blender::R_IMF_IMTYPE_DEEP_EXR);
+}
+
+
+bool offline_render_needs_overscan(blender::Scene *b_scene,
+                                   const blender::RenderData *b_render,
+                                   const bool has_deep_file_output)
+{
+  const bool has_scene = b_scene != nullptr;
+  const bool has_render = b_render != nullptr;
+  if (!has_scene || !has_render) {
+    return false;
+  }
+
+  blender::PointerRNA scene_rna_ptr = RNA_id_pointer_create(&b_scene->id);
+  blender::PointerRNA cscene = RNA_pointer_get(&scene_rna_ptr, "cycles");
+  if (!RNA_boolean_get(&cscene, "use_overscan")) {
+    return false;
+  }
+
+  if ((b_render->mode & blender::R_BORDER) != 0) {
+    return false;
+  }
+
+  const bool is_direct_exr = has_render &&
+                             image_format_is_exr_overscan_target(b_render->im_format);
+  const bool has_exr_file_output = has_scene && blender::RE_scene_has_exr_file_output(b_scene);
+  return is_direct_exr || has_exr_file_output || has_deep_file_output;
+}
+
+bool buffer_params_has_overscan(const BufferParams &buffer_params)
+{
+  return buffer_params.window_x != 0 || buffer_params.window_y != 0 ||
+         buffer_params.width > buffer_params.full_width ||
+         buffer_params.height > buffer_params.full_height || buffer_params.full_x < 0 ||
+         buffer_params.full_y < 0 ||
+         (buffer_params.full_x + buffer_params.width) > buffer_params.full_width ||
+         (buffer_params.full_y + buffer_params.height) > buffer_params.full_height;
+}
+
+struct RenderDisplayWindow {
+  bool has_display_window = false;
+  int display_width = 0;
+  int display_height = 0;
+  int display_offset_x = 0;
+  int display_offset_y = 0;
+  int data_offset_x = 0;
+  int data_offset_y = 0;
+};
+
+RenderDisplayWindow render_display_window_from_buffer_params(const BufferParams &buffer_params)
+{
+  RenderDisplayWindow display_window;
+  if (!buffer_params_has_overscan(buffer_params)) {
+    return display_window;
+  }
+
+  display_window.has_display_window = true;
+  display_window.display_width = buffer_params.full_width;
+  display_window.display_height = buffer_params.full_height;
+  display_window.display_offset_x = 0;
+  display_window.display_offset_y = 0;
+  display_window.data_offset_x = buffer_params.full_x + min(buffer_params.window_x, 0);
+  const int data_bottom = buffer_params.full_y + min(buffer_params.window_y, 0);
+  /* Cycles buffer coordinates use a bottom-left origin, while OpenEXR windows use a top-left
+   * origin. Account for the data height so cropped overscan is placed in the correct region. */
+  display_window.data_offset_y = buffer_params.full_height - (data_bottom + buffer_params.height);
+  return display_window;
+}
+
+bool render_output_filepath_for_still(const blender::Main *b_main,
+                                      const blender::Scene *b_scene,
+                                      const blender::RenderData *b_render,
+                                      char filepath[FILE_MAX])
+{
+  if (!b_main || !b_scene || !b_render) {
+    return false;
+  }
+
+  const char *relbase = blender::BKE_main_blendfile_path(b_main);
+  blender::bke::path_templates::VariableMap template_variables;
+  blender::BKE_add_template_variables_general(template_variables, &b_scene->id);
+  blender::BKE_add_template_variables_for_render_path(template_variables, *b_scene);
+
+  const blender::Vector<blender::bke::path_templates::Error> errors =
+      blender::BKE_image_path_from_imformat(filepath,
+                                            b_render->pic,
+                                            relbase,
+                                            &template_variables,
+                                            b_scene->r.cfra,
+                                            &b_render->im_format,
+                                            (b_render->scemode & blender::R_EXTENSION) != 0,
+                                            false,
+                                            nullptr);
+  return errors.is_empty();
+}
+
+void render_result_resize_for_overscan(blender::RenderResult *render_result,
+                                       const BufferParams &buffer_params)
+{
+  if (!render_result || !buffer_params_has_overscan(buffer_params)) {
+    return;
+  }
+
+  /* ViewLayers share this result. Only a changed raster invalidates its pass
+   * buffers; clearing an unchanged raster would discard completed layers. */
+  if (render_result->rectx == buffer_params.width &&
+      render_result->recty == buffer_params.height)
+  {
+    return;
+  }
+
+  render_result->rectx = buffer_params.width;
+  render_result->recty = buffer_params.height;
+  render_result->passes_allocated = false;
+
+  if (render_result->ibuf) {
+    blender::IMB_freeImBuf(render_result->ibuf);
+    render_result->ibuf = nullptr;
+  }
+
+  for (blender::RenderView *render_view =
+           static_cast<blender::RenderView *>(render_result->views.first);
+       render_view;
+       render_view = render_view->next)
+  {
+    if (render_view->ibuf) {
+      blender::IMB_freeImBuf(render_view->ibuf);
+      render_view->ibuf = nullptr;
+    }
+  }
+
+  for (blender::RenderLayer *render_layer =
+           static_cast<blender::RenderLayer *>(render_result->layers.first);
+       render_layer;
+       render_layer = render_layer->next)
+  {
+    render_layer->rectx = buffer_params.width;
+    render_layer->recty = buffer_params.height;
+
+    for (blender::RenderPass *render_pass =
+             static_cast<blender::RenderPass *>(render_layer->passes.first);
+         render_pass;
+         render_pass = render_pass->next)
+    {
+      render_pass->rectx = buffer_params.width;
+      render_pass->recty = buffer_params.height;
+
+      if (render_pass->ibuf) {
+        blender::IMB_freeImBuf(render_pass->ibuf);
+        render_pass->ibuf = nullptr;
+      }
+    }
+  }
+}
+
+void render_result_apply_display_window(blender::RenderResult *render_result,
+                                        const BufferParams &buffer_params)
+{
+  if (!render_result || !buffer_params_has_overscan(buffer_params)) {
+    return;
+  }
+
+  /* Render passes allocate image buffers lazily. Ensure they exist before attaching the OpenEXR
+   * display/data window metadata that compositor File Output nodes preserve. */
+  blender::RE_render_result_passes_allocated_ensure(render_result);
+
+  auto apply_to_image_buffer = [&](blender::ImBuf *image_buffer) {
+    if (!image_buffer) {
+      return;
+    }
+
+    const RenderDisplayWindow display_window = render_display_window_from_buffer_params(
+        buffer_params);
+    image_buffer->flags |= blender::ImBufFlags::HasDisplayWindow;
+    image_buffer->display_size[0] = display_window.display_width;
+    image_buffer->display_size[1] = display_window.display_height;
+    image_buffer->display_offset[0] = display_window.display_offset_x;
+    image_buffer->display_offset[1] = display_window.display_offset_y;
+    image_buffer->data_offset[0] = display_window.data_offset_x;
+    image_buffer->data_offset[1] = display_window.data_offset_y;
+  };
+
+  for (blender::RenderView *render_view =
+           static_cast<blender::RenderView *>(render_result->views.first);
+       render_view;
+       render_view = render_view->next)
+  {
+    apply_to_image_buffer(render_view->ibuf);
+  }
+
+  for (blender::RenderLayer *render_layer =
+           static_cast<blender::RenderLayer *>(render_result->layers.first);
+       render_layer;
+       render_layer = render_layer->next)
+  {
+    if (render_layer->deep_data) {
+      const RenderDisplayWindow display_window = render_display_window_from_buffer_params(
+          buffer_params);
+      render_layer->deep_data->has_display_window = display_window.has_display_window;
+      render_layer->deep_data->display_size[0] = display_window.display_width;
+      render_layer->deep_data->display_size[1] = display_window.display_height;
+      render_layer->deep_data->display_offset[0] = display_window.display_offset_x;
+      render_layer->deep_data->display_offset[1] = display_window.display_offset_y;
+      render_layer->deep_data->data_offset[0] = display_window.data_offset_x;
+      render_layer->deep_data->data_offset[1] = display_window.data_offset_y;
+    }
+
+    for (blender::RenderPass *render_pass =
+             static_cast<blender::RenderPass *>(render_layer->passes.first);
+         render_pass;
+         render_pass = render_pass->next)
+    {
+      apply_to_image_buffer(render_pass->ibuf);
+    }
+  }
+
+  if (render_result->deep_data) {
+    const RenderDisplayWindow display_window = render_display_window_from_buffer_params(
+        buffer_params);
+    render_result->deep_data->has_display_window = display_window.has_display_window;
+    render_result->deep_data->display_size[0] = display_window.display_width;
+    render_result->deep_data->display_size[1] = display_window.display_height;
+    render_result->deep_data->display_offset[0] = display_window.display_offset_x;
+    render_result->deep_data->display_offset[1] = display_window.display_offset_y;
+    render_result->deep_data->data_offset[0] = display_window.data_offset_x;
+    render_result->deep_data->data_offset[1] = display_window.data_offset_y;
+  }
+}
+
+}  // namespace
 
 DeviceTypeMask BlenderSession::device_override = DEVICE_MASK_ALL;
 bool BlenderSession::headless = false;
@@ -142,15 +404,22 @@ void BlenderSession::create_session()
   sync = make_unique<BlenderSync>(
       b_engine, *b_data, *b_scene, scene, !background, use_developer_ui, session->progress);
   if (b_v3d) {
-    sync->sync_view(b_v3d, b_rv3d, width, height);
+    constexpr bool use_viewport_overscan = false;
+    sync->sync_view(b_v3d, b_rv3d, width, height, use_viewport_overscan);
   }
   else {
-    sync->sync_camera(*b_render, width, height, "");
+    sync->sync_camera(*b_render, width, height, "", false);
   }
 
   /* set buffer parameters */
   const BufferParams buffer_params = BlenderSync::get_buffer_params(
-      b_v3d, b_rv3d, scene->camera, width, height);
+      b_v3d,
+      b_rv3d,
+      b_scene,
+      scene->camera,
+      width,
+      height,
+      false);
   session->reset(session_params, buffer_params);
 
   /* Viewport and preview (as in, material preview) does not do tiled rendering, so can inform
@@ -238,10 +507,10 @@ void BlenderSession::reset_session(blender::Main &b_data, blender::Depsgraph &b_
     sync->sync_recalc(b_depsgraph, b_screen, b_v3d, b_rv3d);
   }
 
-  sync->sync_camera(*b_render, width, height, "");
+  sync->sync_camera(*b_render, width, height, "", false);
 
   const BufferParams buffer_params = BlenderSync::get_buffer_params(
-      nullptr, nullptr, scene->camera, width, height);
+      nullptr, nullptr, b_scene, scene->camera, width, height, false);
   session->reset(session_params, buffer_params);
 
   /* reset time */
@@ -336,6 +605,8 @@ void BlenderSession::stamp_view_layer_metadata(Scene *scene, const string &view_
 void BlenderSession::render(blender::Depsgraph &b_depsgraph_)
 {
   b_depsgraph = &b_depsgraph_;
+  direct_deep_without_compositor_ = false;
+  skip_full_buffer_readback_for_background_direct_deep_ = false;
 
   if (session->progress.get_cancel()) {
     update_status_progress();
@@ -344,7 +615,9 @@ void BlenderSession::render(blender::Depsgraph &b_depsgraph_)
 
   /* Create driver to write out render results. */
   ensure_display_driver_if_needed();
-  session->set_output_driver(make_unique<BlenderOutputDriver>(b_engine));
+  auto output_driver = make_unique<BlenderOutputDriver>(b_engine);
+  blender_output_driver = output_driver.get(); /* Store for deep recolor access. */
+  session->set_output_driver(std::move(output_driver));
 
   session->full_buffer_written_cb = [&](string_view filename) { full_buffer_written(filename); };
 
@@ -353,8 +626,6 @@ void BlenderSession::render(blender::Depsgraph &b_depsgraph_)
   /* get buffer parameters */
   const SessionParams session_params = BlenderSync::get_session_params(
       b_engine, b_userpref, *b_scene, background, pixelsize);
-  BufferParams buffer_params = BlenderSync::get_buffer_params(
-      b_v3d, b_rv3d, scene->camera, width, height);
 
   /* temporary render result to find needed passes and views */
   blender::RenderResult *b_rr = RE_engine_begin_result(
@@ -373,6 +644,180 @@ void BlenderSession::render(blender::Depsgraph &b_depsgraph_)
   sync->sync_render_passes(*b_rlay, b_view_layer);
 
   const int num_views = b_rr->views.count();
+  const bool is_multi_view = (num_views > 1);
+  blender::Scene *input_scene = DEG_get_input_scene(b_depsgraph);
+  blender::Scene *evaluated_scene = DEG_get_evaluated_scene(b_depsgraph);
+  const BlenderDeepOutputRequirements deep_output = BlenderSync::get_deep_output_requirements(
+      *input_scene, *evaluated_scene, false, b_view_layer.name, &b_engine);
+  const bool requested_overscan = offline_render_needs_overscan(
+      b_scene, b_render, deep_output.compositor);
+  bool use_overscan = requested_overscan;
+  if (use_overscan && is_multi_view) {
+    RE_engine_report(&b_engine,
+                     blender::RPT_WARNING,
+                     "EXR overscan is not supported with multi-view rendering");
+    use_overscan = false;
+  }
+
+  BufferParams buffer_params = BlenderSync::get_buffer_params(
+      nullptr, nullptr, b_scene, scene->camera, width, height, use_overscan);
+  render_result_resize_for_overscan(RE_engine_get_result(&b_engine), buffer_params);
+  session->reset(session_params, buffer_params);
+
+  const int deep_frame_number = evaluated_scene->r.cfra;
+  const float deep_subframe = evaluated_scene->r.subframe;
+  const int deep_direct_compression = evaluated_scene->r.im_format.exr_codec;
+  const DeepCanonicalEncodeConfig deep_direct_config = deep_production_encode_config(
+      evaluated_scene->r.im_format.deep_merge_tolerance,
+      evaluated_scene->r.im_format.deep_alpha_merge_tolerance,
+      evaluated_scene->r.im_format.depth == blender::R_IMF_CHAN_DEPTH_16 ?
+          DeepCanonicalPrecision::Half :
+          DeepCanonicalPrecision::Float,
+      false);
+  const bool compositor_needs_deep = deep_output.compositor;
+  const bool is_deep_exr_format = deep_output.direct;
+  const bool direct_deep_without_compositor = is_deep_exr_format && !compositor_needs_deep;
+  const bool need_deep_output = deep_output.needed();
+  direct_deep_without_compositor_ = direct_deep_without_compositor;
+  skip_full_buffer_readback_for_background_direct_deep_ = background &&
+                                                          direct_deep_without_compositor &&
+                                                          !is_multi_view;
+  std::string direct_deep_filepath;
+  if (is_deep_exr_format) {
+    char deep_filepath_cstr[FILE_MAX];
+    if (render_output_filepath_for_still(b_data, evaluated_scene, b_render, deep_filepath_cstr)) {
+      direct_deep_filepath = deep_filepath_cstr;
+    }
+    else {
+      direct_deep_filepath = std::string(b_render->pic);
+      const size_t dot_pos = direct_deep_filepath.rfind('.');
+      if (dot_pos == std::string::npos || direct_deep_filepath.substr(dot_pos) != ".exr") {
+        if (dot_pos != std::string::npos) {
+          direct_deep_filepath = direct_deep_filepath.substr(0, dot_pos);
+        }
+        direct_deep_filepath += ".exr";
+      }
+    }
+  }
+  std::shared_ptr<DeepFrameProduction> frame_production;
+  const size_t prior_deferred_views = deep_deferred_views_.size();
+  std::shared_ptr<BlenderDeepFrameOutput> frame_output;
+  std::shared_ptr<BlenderDeepFrameViews> frame_views;
+  uint64_t frame_invocation = 0;
+  std::optional<vector<DeepFrozenConsumer, DeepBudgetAllocator<DeepFrozenConsumer>>> frame_frozen;
+  if (need_deep_output && session_params.device.type != DEVICE_OPTIX &&
+      session_params.device.type != DEVICE_CPU)
+  {
+    session->progress.set_error("Deep rendering requires native OptiX or CPU");
+    check_and_report_session_error();
+    RE_engine_end_result(&b_engine, b_rr, true, false, false);
+    return;
+  }
+
+  if (need_deep_output) {
+    try {
+      if (is_multi_view && requested_overscan)
+        session->progress.set_error("Deep multi-view output requires native overscan support");
+      int active_layers = 0;
+      for (const auto &layer : input_scene->view_layers)
+        active_layers += bool(layer.flag & blender::VIEW_LAYER_RENDER);
+      if (is_deep_exr_format && active_layers > 1)
+        session->progress.set_error(
+            "Direct Deep EXR requires one render layer; use per-layer Deep File Output nodes");
+      bool named_views = false;
+      for (const auto &view : b_rr->views)
+        named_views |= view.name[0] != '\0';
+      if (named_views && is_deep_exr_format &&
+          evaluated_scene->r.im_format.views_format != blender::R_IMF_VIEWS_INDIVIDUAL)
+        session->progress.set_error("Deep EXR requires individual view files; packed stereo is unsupported");
+      blender::RE_engine_foreach_deep_exr_file_output(
+          &b_engine, input_scene, [&](const blender::RenderDeepOutputConsumer &output) {
+            const auto *layer = static_cast<const blender::ViewLayer *>(
+                BLI_findlink(&input_scene->view_layers, output.view_layer_id));
+            if (named_views && output.scene == input_scene && layer &&
+                string(layer->name) == b_rlay_name &&
+                output.views_format != blender::R_IMF_VIEWS_INDIVIDUAL)
+              session->progress.set_error("Deep EXR nodes require individual view files");
+          });
+      const size_t device_quota = session_params.deep_tile_budget_mb > 0 ?
+          size_t(session_params.deep_tile_budget_mb) * 1024 * 1024 : SIZE_MAX;
+      size_t host_quota = 0;
+      const char *host_override = getenv("CYCLES_EXPERIMENTAL_DEEP_FRAME_HOST_BUDGET_MB");
+      if (!deep_frame_budgets_) {
+        if (!deep_host_memory_quota(system_available_ram(), host_override, host_quota))
+          session->progress.set_error("Deep Frame host quota unavailable or invalid override");
+        else
+          deep_frame_budgets_.emplace(host_quota, device_quota);
+      }
+      else if (deep_frame_budgets_->device.quota() != device_quota ||
+               (host_override && (!deep_host_memory_quota(0, host_override, host_quota) ||
+                                  host_quota != deep_frame_budgets_->auxiliary.total_quota())))
+        session->progress.set_error("Deep invocation quota changed before all layers/views finished");
+      if (!session->progress.get_error()) {
+        const auto &budget = deep_frame_budgets_->host;
+        if (!deep_frame_budgets_->outputs)
+          deep_frame_budgets_->outputs = std::allocate_shared<BlenderDeepOutputAddresses>(
+              DeepBudgetAllocator<BlenderDeepOutputAddresses>(budget), budget);
+        std::string output_error;
+        if (!deep_frame_budgets_->outputs->healthy(output_error)) {
+          session->progress.set_error(output_error);
+          check_and_report_session_error();
+          RE_engine_end_result(&b_engine, b_rr, true, false, false);
+          return;
+        }
+        frame_views = std::allocate_shared<BlenderDeepFrameViews>(
+            DeepBudgetAllocator<BlenderDeepFrameViews>(budget), budget, deep_frame_budgets_->outputs);
+        frame_frozen.emplace(DeepBudgetAllocator<DeepFrozenConsumer>(budget));
+        auto &frozen = *frame_frozen;
+        const auto add_consumer = [&](const uint64_t source_key,
+                                      const int compression,
+                                      const DeepCanonicalEncodeConfig &config) {
+          if (frozen.size() >= UINT32_MAX - 1)
+            throw std::bad_alloc();
+          frozen.push_back({uint32_t(frozen.size() + 1), source_key, 1, compression, config});
+        };
+        if (is_deep_exr_format)
+          add_consumer(DEEP_DIRECT_CONSUMER_KEY, deep_direct_compression, deep_direct_config);
+        blender::RE_engine_foreach_deep_exr_file_output(
+            &b_engine, input_scene, [&](const blender::RenderDeepOutputConsumer &output) {
+              const auto *layer = static_cast<const blender::ViewLayer *>(
+                  BLI_findlink(&input_scene->view_layers, output.view_layer_id));
+              if (output.scene != input_scene || !layer || string(layer->name) != b_rlay_name)
+                return;
+              add_consumer(output.source_key,
+                           output.compression,
+                           deep_production_encode_config(output.depth_tolerance,
+                                                         output.alpha_tolerance,
+                                                         output.half ?
+                                                             DeepCanonicalPrecision::Half :
+                                                             DeepCanonicalPrecision::Float,
+                                                         output.alpha_only));
+            });
+
+        for (const auto &view : b_rr->views) {
+          char path[FILE_MAX] = {};
+          if (is_deep_exr_format)
+            BKE_scene_multiview_view_filepath_get(
+                b_render, direct_deep_filepath.c_str(), view.name, path);
+          std::string error;
+          if (!frame_views->register_view(view.name, path, error)) {
+            session->progress.set_error(error);
+            break;
+          }
+        }
+        static std::atomic<uint64_t> invocation{1};
+        frame_invocation = invocation.fetch_add(1);
+      }
+    }
+    catch (const std::bad_alloc &) {
+      session->progress.set_error("Deep Frame invocation registry quota exhausted");
+    }
+    if (session->progress.get_error()) {
+      check_and_report_session_error();
+      RE_engine_end_result(&b_engine, b_rr, true, false, false);
+      return;
+    }
+  }
 
   for (const auto [view_index, b_view] : b_rr->views.enumerate()) {
     b_rview_name = b_view.name;
@@ -391,7 +836,7 @@ void BlenderSession::render(blender::Depsgraph &b_depsgraph_)
     }
 
     /* update scene */
-    sync->sync_camera(*b_render, width, height, b_rview_name.c_str());
+    sync->sync_camera(*b_render, width, height, b_rview_name.c_str(), use_overscan);
     sync->sync_data(*b_render,
                     *b_depsgraph,
                     b_screen,
@@ -400,6 +845,8 @@ void BlenderSession::render(blender::Depsgraph &b_depsgraph_)
                     width,
                     height,
                     session_params.denoise_device);
+
+
 
     /* At the moment we only free if we are not doing multi-view
      * (or if we are rendering the last view). See #58142/D4239 for discussion.
@@ -439,13 +886,150 @@ void BlenderSession::render(blender::Depsgraph &b_depsgraph_)
     /* Update session itself. */
     session->reset(effective_session_params, buffer_params);
 
+    if (need_deep_output) {
+      try {
+        DeepFrameKey key;
+        key.invocation = frame_invocation;
+        key.scene_revision = key.invocation;
+        key.camera = uint64_t(reinterpret_cast<uintptr_t>(scene->camera));
+        key.simple_mode = session_params.deep_simple_mode;
+        key.frame = deep_frame_number;
+        memcpy(&key.subframe_bits, &deep_subframe, sizeof(key.subframe_bits));
+        key.view = view_index;
+        key.view_layer = util_murmur_hash3(b_rlay_name.c_str(), b_rlay_name.size(), 0);
+        const int2 native_to_canonical = make_int2(min(buffer_params.window_x, 0),
+                                                   min(buffer_params.window_y, 0));
+        const DeepRasterWindow raster{buffer_params.full_x + native_to_canonical.x,
+                                      buffer_params.full_y + native_to_canonical.y,
+                                      uint32_t(buffer_params.width),
+                                      uint32_t(buffer_params.height)};
+        const size_t available_host = system_available_ram();
+        const char *host_override = getenv("CYCLES_EXPERIMENTAL_DEEP_FRAME_HOST_BUDGET_MB");
+        const DeepMemoryBudget &budget = deep_frame_budgets_->host;
+        const DeepMemoryBudget &device_budget = deep_frame_budgets_->device;
+        std::fprintf(stderr,
+                     "DEEP_FRAME_MEMORY_DOMAINS available_host=%llu host_quota=%llu "
+                     "device_quota=%llu device_base=%llu host_override=%d\n",
+                     static_cast<unsigned long long>(available_host),
+                     static_cast<unsigned long long>(budget.quota()),
+                     static_cast<unsigned long long>(device_budget.quota()),
+                     static_cast<unsigned long long>(device_budget.used()),
+                     int(host_override != nullptr));
+        const auto &frozen = *frame_frozen;
+        const bool needs_rgb = std::any_of(frozen.begin(), frozen.end(), [](const auto &consumer) {
+          return !consumer.config.alpha_only;
+        });
+        const uint32_t policy = !needs_rgb ? 1u : key.simple_mode ? 2u : 3u;
+        key.policy_revision = (uint64_t(DEEP_BOUNDED_SCHEMA) << 32) | policy;
+        vector<uint32_t, DeepBudgetAllocator<uint32_t>> consumers{
+            DeepBudgetAllocator<uint32_t>(budget)};
+        double alpha_budget = 1.0;
+        for (const auto &consumer : frozen) {
+          consumers.push_back(consumer.id);
+          alpha_budget = std::isfinite(consumer.config.alpha_tolerance) ?
+                             std::min(alpha_budget, consumer.config.alpha_tolerance) :
+                             consumer.config.alpha_tolerance;
+        }
+        if (consumers.empty()) {
+          session->progress.set_error(
+              "No matching frozen Deep consumer for this frame/view layer");
+          break;
+        }
+        DeepNativeCurvePolicy curve_policy;
+        /* Bounded adapters publish canonical host payloads. The historical
+         * curve reconstruction remains a reference-library test target only. */
+        std::fprintf(stderr,
+                     "DEEP_FRAME_CURVE_BUDGET alpha=%.17g repr_alpha=%.17g repr_rgb=%.17g\n",
+                     alpha_budget,
+                     curve_policy.transmission_error,
+                     curve_policy.rgb_error);
+        frame_production = std::allocate_shared<DeepFrameProduction>(
+            DeepBudgetAllocator<DeepFrameProduction>(budget),
+            key,
+            raster,
+            budget,
+            device_budget,
+            std::span<const uint32_t>(consumers),
+            false /* Publish canonical proof without duplicated raw curve sources. */,
+            native_to_canonical,
+            curve_policy,
+            DeepProductionRoute::Bounded);
+        frame_production->set_bounded_max_samples(uint32_t(max(effective_session_params.samples, 1)));
+        if (const auto status = frame_production->configure_consumers(frozen); !status) {
+          session->progress.set_error(status.message);
+          break;
+        }
+        const bool bounded_ready = session_params.device.type == DEVICE_CPU ?
+                                       frame_production->enable_cpu_processing() :
+                                       frame_production->enable_gpu_processing();
+        if (!bounded_ready) {
+          session->progress.set_error("Failed to enable bounded Deep numerical processing");
+          break;
+        }
+        for (const auto &consumer : frozen)
+          std::fprintf(stderr,
+                       "DEEP_FRAME_FROZEN_CONSUMER id=%u source_key=%llu version=%llu "
+                       "alpha_only=%d alpha=%.17g depth=%.17g half=%d codec=%d\n",
+                       consumer.id,
+                       static_cast<unsigned long long>(consumer.source_key),
+                       static_cast<unsigned long long>(consumer.config_version),
+                       int(consumer.config.alpha_only),
+                       consumer.config.alpha_tolerance,
+                       consumer.config.depth_tolerance,
+                       int(consumer.config.precision == DeepCanonicalPrecision::Half),
+                       consumer.compression);
+        const RenderDisplayWindow display = render_display_window_from_buffer_params(
+            buffer_params);
+        frame_output = std::allocate_shared<BlenderDeepFrameOutput>(
+            DeepBudgetAllocator<BlenderDeepFrameOutput>(budget),
+            frame_production,
+            raster,
+            BlenderDeepFrameWindow{display.has_display_window,
+                                   display.display_width,
+                                   display.display_height,
+                                   display.display_offset_x,
+                                   display.display_offset_y,
+                                   display.data_offset_x,
+                                   display.data_offset_y},
+            key);
+        std::string view_error;
+        if (!frame_views->bind_view(b_rview_name, frame_output, view_error)) {
+          session->progress.set_error(view_error);
+          break;
+        }
+        std::fprintf(stderr,
+                     "DEEP_FRAME_VIEW_OWNER invocation=%llu view_index=%llu layer=%llu name=%s "
+                     "host_used=%llu device_used=%llu\n",
+                     static_cast<unsigned long long>(key.invocation),
+                     static_cast<unsigned long long>(key.view),
+                     static_cast<unsigned long long>(key.view_layer),
+                     b_rview_name.c_str(),
+                     static_cast<unsigned long long>(budget.used()),
+                     static_cast<unsigned long long>(device_budget.used()));
+        if (!frame_production->error() ||
+            !session->set_deep_frame_capture_consumer(frame_production.get()))
+        {
+          if (!frame_production->error())
+            session->progress.set_error(frame_production->error().message);
+          break;
+        }
+      }
+      catch (const std::bad_alloc &) {
+        session->progress.set_error("Deep Frame invocation quota exhausted");
+        break;
+      }
+    }
+
     /* render */
     if ((b_engine.flag & blender::RE_ENGINE_PREVIEW) == 0 && background && print_render_stats) {
       scene->enable_update_stats();
     }
 
+    const size_t first_view_buffer = full_buffer_files_.size();
     session->start();
     session->wait();
+    if (need_deep_output)
+      session->set_deep_frame_capture_consumer(nullptr);
 
     if ((b_engine.flag & blender::RE_ENGINE_PREVIEW) == 0 && background && print_render_stats) {
       RenderStats stats;
@@ -453,9 +1037,90 @@ void BlenderSession::render(blender::Depsgraph &b_depsgraph_)
       printf("Render statistics:\n%s\n", stats.full_report().c_str());
     }
 
-    if (session->progress.get_cancel()) {
+    if (session->progress.get_cancel() || session->progress.get_error()) {
       break;
     }
+    if (need_deep_output) {
+      std::string error;
+      if (frame_production->awaits_final_bounded_beauty()) {
+        if (full_buffer_files_.size() != first_view_buffer + 1) {
+          session->progress.set_error("Deep Simple requires one final native Film file per view");
+          break;
+        }
+        deep_deferred_views_.push_back({first_view_buffer, frame_production});
+      }
+      if (!frame_output->finish_inputs(error)) {
+        session->progress.set_error(error);
+        break;
+      }
+    }
+  }
+
+  /* Initialization can fail before start()/wait() ever publishes a render result.
+   * Report that failure before metadata/compositor finalization, including when no
+   * production owner was constructed. An empty result is not a completed frame. */
+  if (need_deep_output &&
+      (session->progress.get_error() || session->progress.get_cancel()))
+  {
+    session->set_deep_frame_capture_consumer(nullptr);
+    if (frame_production)
+      frame_production->pipeline().cancel();
+    if (frame_views)
+      frame_views->cancel();
+    check_and_report_session_error();
+    RE_engine_end_result(&b_engine, b_rr, true, false, false);
+    return;
+  }
+
+  /* Finalize deep output if enabled or Deep EXR format selected - write deep EXR file.
+   * Also finalize for compositor Deep EXR File Output nodes. */
+  const bool finalize_deep = (is_deep_exr_format || compositor_needs_deep);
+  if (finalize_deep && frame_views) {
+    std::string error;
+    if (!frame_views->seal_inputs(error))
+      session->progress.set_error(error);
+    if (!session->progress.get_error() && is_deep_exr_format) {
+      const bool half = deep_direct_config.precision == DeepCanonicalPrecision::Half;
+      const float depth = float(deep_direct_config.depth_tolerance);
+      const float alpha = float(deep_direct_config.alpha_tolerance);
+      if (deep_deferred_views_.size() != prior_deferred_views) {
+        deep_deferred_direct_.push_back({frame_views, deep_direct_compression, half, depth, alpha});
+      }
+      else if (!frame_views->write_direct(deep_direct_compression, half, depth, alpha, error)) {
+        session->progress.set_error(error);
+      }
+    }
+    if (!session->progress.get_error()) {
+      blender::RenderResult *result = RE_engine_get_result(&b_engine);
+      blender::RenderLayer *layer = result ? RE_GetRenderLayer(result, b_rlay_name.c_str()) : nullptr;
+      if (!layer)
+        session->progress.set_error("Missing render layer for canonical Deep consumer");
+      else {
+        auto data = make_unique<blender::RenderDeepData>();
+        data->canonical_source = frame_views;
+        if (layer->deep_data && layer->deep_data_owned)
+          delete layer->deep_data;
+        layer->deep_data = data.release();
+        layer->deep_data_owned = true;
+        layer->deep_width = buffer_params.window_width;
+        layer->deep_height = buffer_params.window_height;
+        if (result->deep_data && result->deep_data_owned)
+          delete result->deep_data;
+        result->deep_data = layer->deep_data;
+        result->deep_data_owned = false;
+        result->deep_width = layer->deep_width;
+        result->deep_height = layer->deep_height;
+      }
+    }
+    if (session->progress.get_error())
+      frame_views->cancel();
+    check_and_report_session_error();
+  }
+
+  const bool apply_render_result_display_window = use_overscan &&
+                                                  !(is_deep_exr_format && !compositor_needs_deep);
+  if (apply_render_result_display_window) {
+    render_result_apply_display_window(RE_engine_get_result(&b_engine), buffer_params);
   }
 
   /* add metadata */
@@ -491,12 +1156,35 @@ void BlenderSession::render_frame_finish()
     session->device_free();
   }
 
-  for (const string_view filename : full_buffer_files_) {
-    session->process_full_buffer_from_disk(filename);
-    if (check_and_report_session_error()) {
-      break;
+  const bool skip_full_buffer_readback = skip_full_buffer_readback_for_background_direct_deep_;
+  for (size_t i = 0; i < full_buffer_files_.size(); ++i) {
+    const auto deferred = std::find_if(deep_deferred_views_.begin(), deep_deferred_views_.end(),
+                                      [&](const auto &view) { return view.file_index == i; });
+    if (!skip_full_buffer_readback || deferred != deep_deferred_views_.end()) {
+      session->process_full_buffer_from_disk(
+          full_buffer_files_[i],
+          deferred == deep_deferred_views_.end() ? nullptr : deferred->production.get());
+      if (check_and_report_session_error()) {
+        break;
+      }
     }
   }
+  for (const auto &pending : deep_deferred_direct_) {
+    if (session->progress.get_error() || session->progress.get_cancel()) {
+      pending.views->cancel();
+      continue;
+    }
+    std::string error;
+    if (!pending.views->write_direct(pending.compression, pending.half, pending.depth,
+                                     pending.alpha, error))
+    {
+      session->progress.set_error(error);
+      pending.views->cancel();
+      check_and_report_session_error();
+    }
+  }
+  deep_deferred_direct_.clear();
+  deep_deferred_views_.clear();
 
   for (const string_view filename : full_buffer_files_) {
     path_remove(filename);
@@ -519,6 +1207,7 @@ void BlenderSession::render_frame_finish()
   /* All the files are handled.
    * Clear the list so that this session can be re-used by Persistent Data. */
   full_buffer_files_.clear();
+  deep_frame_budgets_.reset();
 }
 
 static bool bake_setup_pass(Scene *scene, const string &bake_type, const int bake_filter)
@@ -688,7 +1377,7 @@ void BlenderSession::bake(blender::Depsgraph &b_depsgraph_,
 
   /* Sync scene. */
   sync->set_bake_target(b_object);
-  sync->sync_camera(*b_render, width, height, "");
+  sync->sync_camera(*b_render, width, height, "", false);
   sync->sync_data(*b_render,
                   *b_depsgraph,
                   b_screen,
@@ -822,15 +1511,22 @@ void BlenderSession::synchronize(blender::Depsgraph &b_depsgraph_)
                   session_params.denoise_device);
 
   if (b_rv3d) {
-    sync->sync_view(b_v3d, b_rv3d, width, height);
+    constexpr bool use_viewport_overscan = false;
+    sync->sync_view(b_v3d, b_rv3d, width, height, use_viewport_overscan);
   }
   else {
-    sync->sync_camera(*b_render, width, height, "");
+    sync->sync_camera(*b_render, width, height, "", false);
   }
 
   /* get buffer parameters */
   const BufferParams buffer_params = BlenderSync::get_buffer_params(
-      b_v3d, b_rv3d, scene->camera, width, height);
+      b_v3d,
+      b_rv3d,
+      b_scene,
+      scene->camera,
+      width,
+      height,
+      false);
 
   /* reset if needed */
   if (scene->need_reset()) {
@@ -943,7 +1639,8 @@ void BlenderSession::view_draw(const int w, const int h)
     else {
       /* update camera from 3d view */
 
-      sync->sync_view(b_v3d, b_rv3d, width, height);
+      constexpr bool use_viewport_overscan = false;
+      sync->sync_view(b_v3d, b_rv3d, width, height, use_viewport_overscan);
 
       if (scene->camera->is_modified()) {
         reset = true;
@@ -957,7 +1654,13 @@ void BlenderSession::view_draw(const int w, const int h)
       const SessionParams session_params = BlenderSync::get_session_params(
           b_engine, b_userpref, *b_scene, background, pixelsize);
       const BufferParams buffer_params = BlenderSync::get_buffer_params(
-          b_v3d, b_rv3d, scene->camera, width, height);
+          b_v3d,
+          b_rv3d,
+          b_scene,
+          scene->camera,
+          width,
+          height,
+          false);
       const bool session_pause = BlenderSync::get_session_pause(*b_scene, background);
 
       if (session_pause == false) {

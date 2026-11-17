@@ -10,6 +10,7 @@
 #include "DNA_node_types.h"
 
 #include "BKE_node.hh"
+#include "BKE_node_legacy_types.hh"
 #include "BKE_node_runtime.hh"
 
 #include "NOD_eval_log.hh"
@@ -33,6 +34,17 @@
 #include "COM_utilities.hh"
 
 namespace blender::compositor {
+
+static bool is_deep_exr_file_output_node(const bNode &node)
+{
+  if (node.type_legacy != CMP_NODE_OUTPUT_FILE || node.storage == nullptr) {
+    return false;
+  }
+
+  const NodeCompositorFileOutput *storage = static_cast<const NodeCompositorFileOutput *>(
+      node.storage);
+  return storage->format.imtype == R_IMF_IMTYPE_DEEP_EXR;
+}
 
 NodeGroupOperation::NodeGroupOperation(Context &context,
                                        const bNodeTree &node_group,
@@ -172,6 +184,10 @@ void NodeGroupOperation::map_node_operation_inputs_to_their_results(const bNode 
                                                                     NodeOperation *operation,
                                                                     CompileState &compile_state)
 {
+  if (is_deep_exr_file_output_node(node)) {
+    return;
+  }
+
   for (const bNodeSocket *input : node.input_sockets()) {
     if (!is_socket_available(input)) {
       continue;
@@ -306,9 +322,7 @@ void NodeGroupOperation::map_pixel_operation_inputs_to_their_results(PixelOperat
 
 void NodeGroupOperation::cancel_evaluation()
 {
-  for (const std::unique_ptr<Operation> &operation : operations_stream_) {
-    operation->free_results();
-  }
+  this->free_evaluated_operation_results();
 }
 
 }  // namespace blender::compositor

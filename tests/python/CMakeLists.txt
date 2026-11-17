@@ -1147,6 +1147,10 @@ if(WITH_CYCLES)
     lightgroup_lobe_passes
     --python ${CMAKE_CURRENT_LIST_DIR}/lightgroup_lobe_passes_tests.py
   )
+  add_blender_test(
+    deep_exr_output
+    --python ${CMAKE_CURRENT_LIST_DIR}/deep_exr_output_tests.py
+  )
   add_blender_test_impl(
     shadow_color
     ""

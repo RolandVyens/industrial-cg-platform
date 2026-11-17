@@ -164,6 +164,10 @@ void NodeOperation::log_data()
       continue;
     }
 
+    if (!this->is_input_mapped(input_socket->identifier)) {
+      continue;
+    }
+
     const Result &input = this->get_input(input_socket->identifier);
     if (input.is_single_value()) {
       tree_logger.log_value(this->node(), *input_socket, input.single_value());
@@ -235,6 +239,10 @@ Result *NodeOperation::get_preview_result()
   /* Find the first allocated input. */
   for (const bNodeSocket *input : this->node().input_sockets()) {
     if (!is_socket_available(input)) {
+      continue;
+    }
+
+    if (!this->is_input_mapped(input->identifier)) {
       continue;
     }
 

@@ -335,6 +335,12 @@ static const EnumPropertyItem rna_enum_media_type_image_items[] = {
    "Output image in multilayer OpenEXR format"},
 #define R_IMF_ENUM_EXR \
   {R_IMF_IMTYPE_OPENEXR, "OPEN_EXR", 0, "OpenEXR (.exr)", "Output image in OpenEXR format"},
+#define R_IMF_ENUM_DEEP_EXR \
+  {R_IMF_IMTYPE_DEEP_EXR, \
+   "DEEP_EXR", \
+   0, \
+   "Deep EXR (.exr)", \
+   "Output deep image with per-sample depth for compositing"},
 
 #define R_IMF_ENUM_HDR \
   {R_IMF_IMTYPE_RADHDR, "HDR", 0, "Radiance HDR (.hdr)", "Output image in Radiance HDR format"},
@@ -363,6 +369,7 @@ static const EnumPropertyItem rna_enum_media_type_image_items[] = {
   R_IMF_ENUM_AVIF \
   R_IMF_ENUM_JPEG \
   R_IMF_ENUM_EXR \
+  R_IMF_ENUM_DEEP_EXR \
   R_IMF_ENUM_PNG \
   R_IMF_ENUM_WEBP \
   RNA_ENUM_ITEM_SEPR, \
@@ -1505,7 +1512,26 @@ static void rna_ImageFormatSettings_media_type_set(PointerRNA *ptr, int value)
 
 static void rna_ImageFormatSettings_file_format_set(PointerRNA *ptr, int value)
 {
-  BKE_image_format_set(static_cast<ImageFormatData *>(ptr->data), ptr->owner_id, value);
+  ImageFormatData *imf = static_cast<ImageFormatData *>(ptr->data);
+  const char prev_imtype = imf->imtype;
+  BKE_image_format_set(imf, ptr->owner_id, value);
+#ifdef WITH_IMAGE_OPENEXR
+  if (imf->imtype == R_IMF_IMTYPE_DEEP_EXR) {
+    if (prev_imtype != R_IMF_IMTYPE_DEEP_EXR) {
+      constexpr float default_deep_merge_tolerance = 0.01f;
+      if (imf->deep_merge_tolerance == 0.0f) {
+        imf->deep_merge_tolerance = default_deep_merge_tolerance;
+      }
+      if (imf->deep_alpha_merge_tolerance == 0.0f) {
+        imf->deep_alpha_merge_tolerance = default_deep_merge_tolerance;
+      }
+    }
+    const int codec = imf->exr_codec;
+    if (!ELEM(codec, R_IMF_EXR_CODEC_NONE, R_IMF_EXR_CODEC_RLE, R_IMF_EXR_CODEC_ZIPS)) {
+      imf->exr_codec = R_IMF_EXR_CODEC_ZIPS;
+    }
+  }
+#endif
 }
 
 static const EnumPropertyItem *rna_ImageFormatSettings_file_format_itemf(bContext * /*C*/,
@@ -1684,6 +1710,23 @@ static const EnumPropertyItem *rna_ImageFormatSettings_exr_codec_itemf(bContext 
 
   EnumPropertyItem *item = nullptr;
   int i = 1, totitem = 0;
+
+  if (imf->imtype == R_IMF_IMTYPE_DEEP_EXR) {
+    for (i = 0; i < R_IMF_EXR_CODEC_MAX; i++) {
+      if (!ELEM(rna_enum_exr_codec_items[i].value,
+                R_IMF_EXR_CODEC_NONE,
+                R_IMF_EXR_CODEC_RLE,
+                R_IMF_EXR_CODEC_ZIPS)) {
+        continue;
+      }
+      RNA_enum_item_add(&item, &totitem, &rna_enum_exr_codec_items[i]);
+    }
+
+    RNA_enum_item_end(&item, &totitem);
+    *r_free = true;
+
+    return item;
+  }
 
   if (imf->depth == 16) {
     return rna_enum_exr_codec_items; /* All compression types are defined for half-float. */
@@ -5045,6 +5088,17 @@ void rna_def_view_layer_common(BlenderRNA *brna, StructRNA *srna, const bool sce
         "alpha transparency equal to or higher than this threshold");
     RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
 
+    prop = RNA_def_property(srna, "use_deep", PROP_BOOLEAN, PROP_NONE);
+    RNA_def_property_boolean_sdna(
+        prop, nullptr, "flag", VIEW_LAYER_INDUSTRIAL_AOV_CONNECTOR_DEEP);
+    RNA_def_property_boolean_default(prop, false);
+    RNA_def_property_ui_text(
+        prop,
+        "Deep",
+        "Mark this ViewLayer for Industrial AOV Connector deep node creation; this is not a "
+        "render pass");
+    RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, "rna_Scene_render_update");
+
     prop = RNA_def_property(srna, "eevee", PROP_POINTER, PROP_NONE);
     RNA_def_property_flag(prop, PROP_NEVER_NULL);
     RNA_def_property_struct_type(prop, "ViewLayerEEVEE");
@@ -6522,6 +6576,30 @@ static void rna_def_scene_image_format_data(BlenderRNA *brna)
       "Interleave",
       "Use legacy interleaved storage of views, layers and passes for compatibility with "
       "applications that do not support more efficient multi-part OpenEXR files.");
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  /* Deep EXR */
+  prop = RNA_def_property(srna, "deep_merge_tolerance", PROP_FLOAT, PROP_NONE);
+  RNA_def_property_float_sdna(prop, nullptr, "deep_merge_tolerance");
+  RNA_def_property_range(prop, 0.0f, 1.0f);
+  RNA_def_property_ui_range(prop, 0.001f, 0.1f, 0.01f, 3);
+  RNA_def_property_ui_text(
+      prop,
+      "Deep Merge Tolerance",
+      "Merge compatible surface or volume samples within this depth distance independently of "
+      "alpha difference. Zero disables depth-based compression");
+  RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
+
+  prop = RNA_def_property(srna, "deep_alpha_merge_tolerance", PROP_FLOAT, PROP_NONE);
+  RNA_def_property_float_sdna(prop, nullptr, "deep_alpha_merge_tolerance");
+  RNA_def_property_range(prop, 0.0f, 1.0f);
+  RNA_def_property_ui_range(prop, 0.001f, 0.1f, 0.01f, 3);
+  RNA_def_property_ui_text(
+      prop,
+      "Alpha Merge Tolerance",
+      "Merge compatible surface or volume samples within this local alpha difference and the "
+      "projected depth neighborhood, independently of depth tolerance. Zero disables alpha-based "
+      "compression");
   RNA_def_property_update(prop, NC_SCENE | ND_RENDER_OPTIONS, nullptr);
 
 #  ifdef WITH_IMAGE_OPENJPEG
@@ -9380,6 +9458,7 @@ void RNA_def_scene(BlenderRNA *brna)
 
   /* Layer and Collections */
   prop = RNA_def_property(srna, "view_layers", PROP_COLLECTION, PROP_NONE);
+  RNA_def_property_flag(prop, PROP_COLLECTION_SEARCH_KEEP_ORDER);
   RNA_def_property_collection_sdna(prop, nullptr, "view_layers", nullptr);
   RNA_def_property_struct_type(prop, "ViewLayer");
   RNA_def_property_ui_text(prop, "View Layers", "");

@@ -1225,6 +1225,29 @@ class CyclesRenderSettings(bpy.types.PropertyGroup):
         min=8,
         max=8192,
     )
+    deep_simple_mode: BoolProperty(
+        name="Simple Mode",
+        description="Reconstruct Deep surface and volume colors from undenoised Beauty instead of capturing native depth colors",
+        default=True,
+    )
+    deep_tile_budget_mb: IntProperty(
+        name="Deep Tile Budget",
+        description="Working memory budget for Deep tile processing on the rendering device",
+        default=1024,
+        min=0,
+        max=65536,
+    )
+
+    # DEPRECATED: deep_max_samples is no longer exposed in UI.
+    # Kept for backward compatibility with existing blend files.
+    # Internal default of 64 is used automatically.
+    deep_max_samples: IntProperty(
+        name="Deep Max Samples",
+        description="(Deprecated) Maximum number of deep samples to store per pixel",
+        default=64,
+        min=1,
+        max=256,
+    )
 
     # Various fine-tuning debug flags
 
