@@ -40,7 +40,7 @@ foreach(deep_mode alpha simple physical)
     kernel_shader_raytrace_deep_${deep_mode}.cu
   )
   if(WITH_CYCLES_OSL)
-    foreach(osl_part "" _camera _volume _mnee _shader_raytrace)
+    foreach(osl_part "" _camera _volume _mnee _shader_raytrace _shadow _shadow_curve)
       list(APPEND SRC_KERNEL_DEVICE_OPTIX kernel_osl${osl_part}_deep_${deep_mode}.cu)
     endforeach()
   endif()
@@ -176,13 +176,15 @@ if(WITH_CYCLES_CUDA_BINARIES AND WITH_CYCLES_DEVICE_OPTIX)
   endif()
 
   foreach(deep_mode alpha simple physical)
-    cycles_optix_kernel_add(kernel_optix_deep_${deep_mode} "kernel_deep_${deep_mode}.cu" "")
-    cycles_optix_kernel_add(kernel_optix_mnee_deep_${deep_mode} "kernel_mnee_deep_${deep_mode}.cu" "")
+    cycles_optix_kernel_add(kernel_optix_deep_${deep_mode} "${cuda_nvcc_executable}" "${cuda_version}" "kernel_deep_${deep_mode}.cu" "")
+    cycles_optix_kernel_add(kernel_optix_mnee_deep_${deep_mode} "${cuda_nvcc_executable}" "${cuda_version}" "kernel_mnee_deep_${deep_mode}.cu" "")
     cycles_optix_kernel_add(kernel_optix_shader_raytrace_deep_${deep_mode}
+      "${cuda_nvcc_executable}" "${cuda_version}"
       "kernel_shader_raytrace_deep_${deep_mode}.cu" "--keep-device-functions")
     if(WITH_CYCLES_OSL)
-      foreach(osl_part "" _camera _volume _mnee _shader_raytrace)
+      foreach(osl_part "" _camera _volume _mnee _shader_raytrace _shadow _shadow_curve)
         cycles_optix_kernel_add(kernel_optix_osl${osl_part}_deep_${deep_mode}
+          "${cuda_nvcc_executable}" "${cuda_version}"
           "kernel_osl${osl_part}_deep_${deep_mode}.cu" "--relocatable-device-code=true")
       endforeach()
     endif()
