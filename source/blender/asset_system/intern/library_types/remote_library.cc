@@ -210,24 +210,6 @@ std::optional<eAssetImportMethod> PreferencesRemoteAssetLibrary::import_method()
   return eAssetImportMethod(library_definition->import_method);
 }
 
-std::optional<eAssetImportMethod> PreferencesRemoteAssetLibrary::import_method() const
-{
-  const bUserAssetLibrary *library_definition = user_library_.user_asset_library();
-  if (!library_definition) {
-    return {};
-  }
-  if (!ELEM(library_definition->import_method,
-            ASSET_IMPORT_APPEND,
-            ASSET_IMPORT_APPEND_REUSE,
-            ASSET_IMPORT_PACK))
-  {
-    BLI_assert_unreachable();
-    return ASSET_IMPORT_PACK;
-  }
-
-  return eAssetImportMethod(library_definition->import_method);
-}
-
 /** \} */
 
 /* -------------------------------------------------------------------- */

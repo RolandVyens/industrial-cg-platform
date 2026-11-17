@@ -796,8 +796,7 @@ void blo_do_versions_501(FileData * /*fd*/, Library * /*lib*/, Main *bmain)
   if (!MAIN_VERSION_FILE_ATLEAST(bmain, 502, 4)) {
     constexpr float default_deep_merge_tolerance = 0.01f;
 
-    for (Scene *scene = static_cast<Scene *>(bmain->scenes.first); scene;
-         scene = static_cast<Scene *>(scene->id.next))
+    for (Scene *scene : bmain->scenes)
     {
       scene->r.im_format.deep_merge_tolerance = default_deep_merge_tolerance;
       scene->r.im_format.deep_alpha_merge_tolerance = default_deep_merge_tolerance;
@@ -806,7 +805,7 @@ void blo_do_versions_501(FileData * /*fd*/, Library * /*lib*/, Main *bmain)
     }
 
     FOREACH_NODETREE_BEGIN (bmain, node_tree, id) {
-      for (bNode *node = static_cast<bNode *>(node_tree->nodes.first); node; node = node->next) {
+      for (bNode *node : node_tree->nodes) {
         if (node->type_legacy == CMP_NODE_OUTPUT_FILE && node->storage) {
           NodeCompositorFileOutput *storage = static_cast<NodeCompositorFileOutput *>(
               node->storage);

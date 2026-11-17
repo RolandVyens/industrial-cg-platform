@@ -132,15 +132,6 @@ struct Global {
    */
   std::optional<bool> autoexec_override;
 
-  /**
-   * Command line override for the #USER_SCRIPT_AUTOEXEC_DISABLE preference,
-   * set for the whole session.
-   *
-   * The user may opt in or out when opening a file interactively,
-   * files opened afterwards still default to this value.
-   */
-  std::optional<bool> autoexec_override;
-
   struct {
     /**
      * Logging vars (different loggers may use).
