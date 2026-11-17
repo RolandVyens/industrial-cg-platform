@@ -190,7 +190,9 @@ ccl_device_inline void deep_compact_capture_surface(KernelGlobals kg,
   p.camera = index;
   p.ordinal = ray.next_ordinal;
   p.kind = h > 0 ? DEEP_COMPACT_HOLDOUT : DEEP_COMPACT_SURFACE;
-  p.group = sd->flag;
+  p.group = uint32_t(sd->shader_flag) |
+            ((sd->runtime_flag & SR_BACKFACING) ? DEEP_COMPACT_SURFACE_BACKFACING : 0u) |
+            ((sd->runtime_flag & SR_RAY_PORTAL) ? DEEP_COMPACT_SURFACE_RAY_PORTAL : 0u);
   p.object = uint(sd->object); p.prim = uint(sd->prim); p.shader = uint(sd->shader);
   p.normal = deep_pack_geometric_normal(sd->Ng);
   deep_witness_point(kg, index, p.front, sd->ray_length, t, h);

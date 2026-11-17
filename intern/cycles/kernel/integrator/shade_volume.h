@@ -1144,7 +1144,7 @@ struct VolumeSampleReservoir {
 #  if defined(__DEEP_OUTPUT__) && defined(__KERNEL_GPU__)
 struct DeepNativeVolumeShaderState {
   float3 P;
-  int flag, runtime_flag, object, prim, shader, type;
+  int shader_flag, runtime_flag, object, prim, shader, type;
   uint object_flag, lcg_state;
 };
 
@@ -1152,13 +1152,13 @@ ccl_device_inline DeepNativeVolumeShaderState
 deep_native_volume_shader_state(const ccl_private ShaderData *sd)
 {
   return {
-      sd->P, sd->flag, sd->runtime_flag, sd->object, sd->prim, sd->shader, sd->type, sd->object_flag, sd->lcg_state};
+      sd->P, sd->shader_flag, sd->runtime_flag, sd->object, sd->prim, sd->shader, sd->type, sd->object_flag, sd->lcg_state};
 }
 ccl_device_inline void deep_native_restore_volume_shader(ccl_private ShaderData *sd,
                                                          const DeepNativeVolumeShaderState saved)
 {
   sd->P = saved.P;
-  sd->flag = saved.flag;
+  sd->shader_flag = saved.shader_flag;
   sd->runtime_flag = saved.runtime_flag;
   sd->object = saved.object;
   sd->prim = saved.prim;

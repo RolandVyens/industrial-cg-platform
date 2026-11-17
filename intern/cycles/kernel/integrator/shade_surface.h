@@ -891,7 +891,7 @@ ccl_device int integrate_surface(KernelGlobals kg,
              * does not select the lasting owner or provide any opacity. */
             deep_native_prepare_surface_candidate(kg, state, &sd);
           }
-          else if (!isequal(surface_shader_alpha(&sd), one_spectrum()) || (sd.flag & SD_HOLDOUT) ||
+          else if (!isequal(surface_shader_alpha(&sd), one_spectrum()) || (sd.runtime_flag & SR_HOLDOUT) ||
                    (sd.object_flag & SD_OBJECT_HOLDOUT_MASK))
           {
             /* No candidate root survives a transparent continuation. Full
@@ -1159,13 +1159,18 @@ ccl_device_forceinline void integrator_shade_surface(KernelGlobals kg,
         else {
           if (apply_boundary) {
             ShaderData boundary;
-            boundary.flag = point.group;
+            boundary.shader_flag = point.group &
+                ~(DEEP_COMPACT_SURFACE_BACKFACING | DEEP_COMPACT_SURFACE_RAY_PORTAL);
+            boundary.runtime_flag =
+                ((point.group & DEEP_COMPACT_SURFACE_BACKFACING) ? SR_BACKFACING : 0) |
+                ((point.group & DEEP_COMPACT_SURFACE_RAY_PORTAL) ? SR_RAY_PORTAL : 0);
             boundary.object = int(point.object);
             boundary.shader = int(point.shader);
             volume_stack_enter_exit<false>(kg, state, &boundary);
           }
           INTEGRATOR_STATE_WRITE(state, ray, tmin) = intersection_t_offset(scalar.cursor);
-          path_state_next(kg, state, LABEL_TRANSPARENT, point.group);
+          path_state_next(kg, state, LABEL_TRANSPARENT,
+                          (point.group & DEEP_COMPACT_SURFACE_RAY_PORTAL) ? SR_RAY_PORTAL : 0);
           INTEGRATOR_STATE_WRITE(state, path, flag) &= ~(PATH_RAY_TERMINATE_ON_NEXT_SURFACE |
                                                        PATH_RAY_TERMINATE_AFTER_TRANSPARENT);
           integrator_path_next(state, current_kernel, DEVICE_KERNEL_INTEGRATOR_INTERSECT_CLOSEST);
@@ -1178,7 +1183,7 @@ ccl_device_forceinline void integrator_shade_surface(KernelGlobals kg,
     integrate_surface_shader_setup(kg, state, &sd);
 
 #  ifdef __KERNEL_GPU__
-    if (kernel_integrator_state.deep_owned_optical_coverage && !(sd.flag & SD_HAS_ONLY_VOLUME)) {
+    if (kernel_integrator_state.deep_owned_optical_coverage && !(sd.shader_flag & SD_HAS_ONLY_VOLUME)) {
       const uint32_t original_flag = INTEGRATOR_STATE(state, path, flag);
       const uint32_t shader_flag = original_flag & ~PATH_RAY_DEEP_VOLUME_OPTICAL;
       surface_shader_eval<node_feature_mask>(
@@ -1190,7 +1195,7 @@ ccl_device_forceinline void integrator_shade_surface(KernelGlobals kg,
       surface_shader_prepare_closures(kg, state, &sd, INTEGRATOR_STATE(state, path, visibility));
       const Spectrum raw_t = surface_shader_transparency(&sd);
       Spectrum raw_q = zero_spectrum();
-      if (((sd.flag & SD_HOLDOUT) || (sd.object_flag & SD_OBJECT_HOLDOUT_MASK)) &&
+      if (((sd.runtime_flag & SR_HOLDOUT) || (sd.object_flag & SD_OBJECT_HOLDOUT_MASK)) &&
           (shader_flag & PATH_RAY_TRANSPARENT_BACKGROUND))
         raw_q = surface_shader_apply_holdout(&sd);
       if (!isfinite_safe(raw_t) || !isfinite_safe(raw_q)) {
@@ -1215,7 +1220,7 @@ ccl_device_forceinline void integrator_shade_surface(KernelGlobals kg,
         else {
           volume_stack_enter_exit<false>(kg, state, &sd);
           INTEGRATOR_STATE_WRITE(state, ray, tmin) = intersection_t_offset(sd.ray_length);
-          path_state_next(kg, state, LABEL_TRANSPARENT, sd.flag);
+          path_state_next(kg, state, LABEL_TRANSPARENT, sd.runtime_flag);
           INTEGRATOR_STATE_WRITE(state, path, flag) &= ~(PATH_RAY_TERMINATE_ON_NEXT_SURFACE |
                                                        PATH_RAY_TERMINATE_AFTER_TRANSPARENT);
           integrator_path_next(state, current_kernel, DEVICE_KERNEL_INTEGRATOR_INTERSECT_CLOSEST);
@@ -1263,7 +1268,7 @@ ccl_device_forceinline void integrator_shade_surface(KernelGlobals kg,
       else {
         volume_stack_enter_exit<false>(kg, state, &sd);
         INTEGRATOR_STATE_WRITE(state, ray, tmin) = intersection_t_offset(sd.ray_length);
-        path_state_next(kg, state, LABEL_TRANSPARENT, sd.flag);
+        path_state_next(kg, state, LABEL_TRANSPARENT, sd.runtime_flag);
         /* Beauty bounce limits do not certify the independent physical suffix. */
         INTEGRATOR_STATE_WRITE(state, path, flag) &= ~(PATH_RAY_TERMINATE_ON_NEXT_SURFACE |
                                                        PATH_RAY_TERMINATE_AFTER_TRANSPARENT);
@@ -1273,7 +1278,7 @@ ccl_device_forceinline void integrator_shade_surface(KernelGlobals kg,
     }
 #  endif
 
-    if (sd.flag & SD_HAS_ONLY_VOLUME) {
+    if (sd.shader_flag & SD_HAS_ONLY_VOLUME) {
       const int label = integrate_surface_volume_only_bounce(state, &sd);
       if (label & LABEL_TRANSMIT) {
         volume_stack_enter_exit<false>(kg, state, &sd);
@@ -1282,7 +1287,7 @@ ccl_device_forceinline void integrator_shade_surface(KernelGlobals kg,
       else {
 #  ifdef __KERNEL_GPU__
         if (kernel_integrator_state.deep_optical_inputs) {
-          deep_owned_optical_bounds(kg, state, 5, sd.ray_length, 0, label, sd.flag, zero_spectrum());
+          deep_owned_optical_bounds(kg, state, 5, sd.ray_length, 0, label, sd.runtime_flag, zero_spectrum());
         }
 #  endif
         integrator_finish_deep_volume_optical_traversal<current_kernel>(kg, state);
