@@ -1158,6 +1158,13 @@ if(WITH_CYCLES)
     --python ${CMAKE_CURRENT_LIST_DIR}/shadow_color_tests.py
   )
 
+  add_python_test(
+    exr_overscan
+    ${CMAKE_CURRENT_LIST_DIR}/exr_overscan_ctest.py
+    --blender "${TEST_BLENDER_EXE}"
+    --test-script "${CMAKE_CURRENT_LIST_DIR}/exr_overscan_tests.py"
+    --outdir "${TEST_OUT_DIR}/exr_overscan"
+  )
 endif()
 
 if(WITH_GPU_COMPOSITOR_TESTS AND TEST_SRC_DIR_EXISTS)

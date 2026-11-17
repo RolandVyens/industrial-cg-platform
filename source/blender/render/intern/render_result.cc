@@ -1084,20 +1084,92 @@ bool render_result_exr_file_cache_read(Render *re)
 /** \name Combined Pixel Rect
  * \{ */
 
+static void render_result_copy_display_window(ImBuf *dst, const ImBuf *src)
+{
+  if (!src || !flag_is_set(src->flags, ImBufFlags::HasDisplayWindow)) {
+    return;
+  }
+
+  dst->flags |= ImBufFlags::HasDisplayWindow;
+  copy_v2_v2_int(dst->display_size, src->display_size);
+  copy_v2_v2_int(dst->display_offset, src->display_offset);
+  copy_v2_v2_int(dst->data_offset, src->data_offset);
+}
+
+static ImBuf *render_result_rect_crop_to_display_window(const ImBuf *src,
+                                                        const ImColorMode color_mode)
+{
+  ImBuf *dst = IMB_allocImBuf(src->display_size[0], src->display_size[1], ImBufFlags::Zero);
+  dst->color_mode = color_mode;
+  dst->channels = src->channels;
+
+  const int src_x = max_ii(0, -src->data_offset[0]);
+  const int dst_x = max_ii(0, src->data_offset[0]);
+  const int copy_width = min_ii(src->x - src_x, dst->x - dst_x);
+
+  /* Window Y coordinates are top-down, while ImBuf rows are bottom-up. Intersect the data and
+   * display windows in top-down coordinates, then convert the copy origins to bottom-up rows. */
+  const int intersection_top_y = max_ii(0, src->data_offset[1]);
+  const int intersection_bottom_y = min_ii(dst->y, src->data_offset[1] + src->y);
+  const int copy_height = intersection_bottom_y - intersection_top_y;
+  const int src_y = src->data_offset[1] + src->y - intersection_bottom_y;
+  const int dst_y = dst->y - intersection_bottom_y;
+
+  if (copy_width <= 0 || copy_height <= 0) {
+    return dst;
+  }
+
+  if (src->float_data()) {
+    IMB_alloc_float_pixels(dst, src->channels, true);
+
+    for (int y = 0; y < copy_height; y++) {
+      const int64_t src_offset =
+          (int64_t(src_y + y) * src->x + src_x) * int64_t(src->channels);
+      const int64_t dst_offset =
+          (int64_t(dst_y + y) * dst->x + dst_x) * int64_t(src->channels);
+      memcpy(dst->float_data_for_write() + dst_offset,
+             src->float_data() + src_offset,
+             sizeof(float) * size_t(copy_width) * size_t(src->channels));
+    }
+  }
+
+  if (src->byte_data()) {
+    IMB_alloc_byte_pixels(dst, true);
+
+    for (int y = 0; y < copy_height; y++) {
+      const int64_t src_offset = (int64_t(src_y + y) * src->x + src_x) * 4;
+      const int64_t dst_offset = (int64_t(dst_y + y) * dst->x + dst_x) * 4;
+      memcpy(dst->byte_data_for_write() + dst_offset,
+             src->byte_data() + src_offset,
+             sizeof(uchar) * size_t(copy_width) * 4);
+    }
+  }
+
+  return dst;
+}
+
 ImBuf *RE_render_result_rect_to_ibuf(RenderResult *rr,
                                      const ImageFormatData *imf,
                                      const float dither,
                                      const int view_id)
 {
-  ImBuf *ibuf = IMB_allocImBuf(rr->rectx, rr->recty, ImBufFlags::Zero);
-  ibuf->color_mode = imf->color_mode;
   RenderView *rv = RE_RenderViewGetById(rr, view_id);
+  const bool has_display_window =
+      rv->ibuf && flag_is_set(rv->ibuf->flags, ImBufFlags::HasDisplayWindow);
+  const bool keep_display_window = has_display_window &&
+                                   ELEM(imf->imtype, R_IMF_IMTYPE_OPENEXR, R_IMF_IMTYPE_MULTILAYER);
+  const bool crop_to_display_window = has_display_window && !keep_display_window;
+  ImBuf *ibuf = crop_to_display_window ? render_result_rect_crop_to_display_window(rv->ibuf,
+                                                                                   imf->color_mode) :
+                                         IMB_allocImBuf(rr->rectx, rr->recty, ImBufFlags::Zero);
+  ibuf->color_mode = imf->color_mode;
 
   /* if not exists, BKE_imbuf_write makes one */
-  if (rv->ibuf) {
+  if (rv->ibuf && !crop_to_display_window) {
     ibuf->byte_buffer = rv->ibuf->byte_buffer;
     ibuf->float_buffer = rv->ibuf->float_buffer;
     ibuf->channels = rv->ibuf->channels;
+    render_result_copy_display_window(ibuf, rv->ibuf);
   }
 
   IMB_colormanagement_assign_float_colorspace(

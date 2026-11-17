@@ -6,6 +6,7 @@
 #ifdef WITH_OPTIX
 
 #  include "device/optix/device_impl.h"
+#  include "device/optix/cache.h"
 #  include "device/optix/queue.h"
 
 #  include "bvh/bvh.h"
@@ -24,10 +25,45 @@
 #  include "util/progress.h"
 #  include "util/task.h"
 
+#  include <cstdlib>
+
 #  define __KERNEL_OPTIX__
 #  include "kernel/device/optix/globals.h"
 
 CCL_NAMESPACE_BEGIN
+
+static string environment_string_get(const char *name)
+{
+  const char *value = getenv(name);
+  return value != nullptr ? string(value) : string();
+}
+
+static bool ensure_optix_cache_directory_exists(const string &cache_path)
+{
+  if (cache_path.empty()) {
+    return false;
+  }
+
+  if (path_is_directory(cache_path)) {
+    return true;
+  }
+
+  /* `path_create_directories()` creates the parent directory of a filepath.
+   * Provide a dummy child so the requested cache directory itself is created. */
+  return path_create_directories(path_join(cache_path, "optix7cache.db")) &&
+         path_is_directory(cache_path);
+}
+
+static OptixCachePlatform optix_cache_platform_get()
+{
+#  ifdef _WIN32
+  return OptixCachePlatform::Windows;
+#  elif defined(__APPLE__)
+  return OptixCachePlatform::MacOS;
+#  else
+  return OptixCachePlatform::Linux;
+#  endif
+}
 
 static void execute_optix_task(TaskPool &pool, OptixTask task, OptixResult &failure_reason)
 {
@@ -90,6 +126,30 @@ OptiXDevice::OptiXDevice(const DeviceInfo &info, Stats &stats, Profiler &profile
   optix_assert(optixDeviceContextCreate(cuContext, &options, &context));
   optix_assert(optixDeviceContextSetLogCallback(
       context, options.logCallbackFunction, options.logCallbackData, options.logCallbackLevel));
+  const OptixCacheEnvironment cache_environment = {environment_string_get("OPTIX_CACHE_PATH"),
+                                                   environment_string_get("LOCALAPPDATA"),
+                                                   environment_string_get("HOME"),
+                                                   environment_string_get("XDG_CACHE_HOME")};
+  const OptixCachePolicy cache_policy = optix_cache_policy_resolve(optix_cache_platform_get(),
+                                                                   cache_environment);
+  if (cache_policy.use_product_path) {
+    const string &cache_path = cache_policy.path;
+    if (ensure_optix_cache_directory_exists(cache_path)) {
+      const OptixResult cache_result = optixDeviceContextSetCacheLocation(context,
+                                                                          cache_path.c_str());
+      if (cache_result == OPTIX_SUCCESS) {
+        LOG_INFO << "Using Industrial CG Platform OptiX cache: " << cache_path;
+      }
+      else {
+        LOG_WARNING << "Failed to set Industrial CG Platform OptiX cache at " << cache_path << " ("
+                    << optixGetErrorName(cache_result) << ")";
+      }
+    }
+    else if (!cache_path.empty()) {
+      LOG_WARNING << "Failed to create Industrial CG Platform OptiX cache directory: "
+                  << cache_path;
+    }
+  }
 
   /* Fix weird compiler bug that assigns wrong size. */
   launch_params.data_elements = sizeof(KernelParamsOptiX);

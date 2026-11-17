@@ -467,6 +467,28 @@ void RE_GetCameraWindow(struct Render *re, const struct Object *camera, float r_
  * Must be called after #RE_GetCameraWindow(), does not change `re->winmat`.
  */
 void RE_GetCameraWindowWithOverscan(const struct Render *re, float overscan, float r_winmat[4][4]);
+
+struct RenderOverscanPadding {
+  int left = 0;
+  int right = 0;
+  int bottom = 0;
+  int top = 0;
+
+  bool any() const
+  {
+    return left > 0 || right > 0 || bottom > 0 || top > 0;
+  }
+};
+
+RenderOverscanPadding RE_overscan_padding_resolve(bool use_pixel_mode,
+                                                  float percentage,
+                                                  int pixel_left,
+                                                  int pixel_right,
+                                                  int pixel_bottom,
+                                                  int pixel_top,
+                                                  int reference_width,
+                                                  int reference_height);
+
 void RE_GetCameraModelMatrix(const struct Render *re,
                              const struct Object *camera,
                              float r_modelmat[4][4]);

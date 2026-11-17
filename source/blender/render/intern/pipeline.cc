@@ -1652,6 +1652,59 @@ static int check_valid_camera(const Main &bmain,
   return true;
 }
 
+static bool node_tree_has_exr_output(const bNodeTree *node_tree)
+{
+  if (!node_tree) {
+    return false;
+  }
+
+  node_tree->ensure_topology_cache();
+  for (const bNode *node : node_tree->nodes_by_type("CompositorNodeOutputFile"_ustr)) {
+    if (node->is_muted() || !node->storage) {
+      continue;
+    }
+
+    const NodeCompositorFileOutput *storage = static_cast<const NodeCompositorFileOutput *>(
+        node->storage);
+    if (ELEM(storage->format.imtype,
+             R_IMF_IMTYPE_OPENEXR,
+             R_IMF_IMTYPE_MULTILAYER,
+             R_IMF_IMTYPE_DEEP_EXR))
+    {
+      return true;
+    }
+
+    for (const int item_index : IndexRange(storage->items_count)) {
+      const NodeCompositorFileOutputItem &item = storage->items[item_index];
+      if (!item.override_node_format || !ELEM(item.format.imtype,
+                                              R_IMF_IMTYPE_OPENEXR,
+                                              R_IMF_IMTYPE_MULTILAYER,
+                                              R_IMF_IMTYPE_DEEP_EXR))
+      {
+        continue;
+      }
+
+      if (item_index < node->input_sockets().size() &&
+          node->input_socket(item_index).is_directly_linked())
+      {
+        return true;
+      }
+    }
+  }
+
+  for (const bNode *node : node_tree->group_nodes()) {
+    if (node->is_muted() || !node->id) {
+      continue;
+    }
+
+    if (node_tree_has_exr_output(reinterpret_cast<const bNodeTree *>(node->id))) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 static bool scene_has_compositor_output(Scene *scene)
 {
   if (scene->compositing_node_group == nullptr) {
