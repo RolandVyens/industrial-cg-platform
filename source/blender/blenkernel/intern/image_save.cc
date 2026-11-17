@@ -1054,7 +1054,7 @@ static bool image_render_result_get_display_window(const RenderResult *render_re
         image_buffer, display_size, display_offset, data_offset);
   };
 
-  for (const RenderView *render_view = static_cast<const RenderView *>(render_result->views.first);
+  for (const RenderView *render_view = static_cast<const RenderView *>(render_result->views.first());
        render_view;
        render_view = render_view->next)
   {

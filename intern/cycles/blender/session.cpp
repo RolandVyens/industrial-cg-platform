@@ -193,7 +193,7 @@ void render_result_resize_for_overscan(blender::RenderResult *render_result,
   }
 
   for (blender::RenderView *render_view =
-           static_cast<blender::RenderView *>(render_result->views.first);
+           static_cast<blender::RenderView *>(render_result->views.first());
        render_view;
        render_view = render_view->next)
   {
@@ -204,7 +204,7 @@ void render_result_resize_for_overscan(blender::RenderResult *render_result,
   }
 
   for (blender::RenderLayer *render_layer =
-           static_cast<blender::RenderLayer *>(render_result->layers.first);
+           static_cast<blender::RenderLayer *>(render_result->layers.first());
        render_layer;
        render_layer = render_layer->next)
   {
@@ -212,7 +212,7 @@ void render_result_resize_for_overscan(blender::RenderResult *render_result,
     render_layer->recty = buffer_params.height;
 
     for (blender::RenderPass *render_pass =
-             static_cast<blender::RenderPass *>(render_layer->passes.first);
+             static_cast<blender::RenderPass *>(render_layer->passes.first());
          render_pass;
          render_pass = render_pass->next)
     {
@@ -255,7 +255,7 @@ void render_result_apply_display_window(blender::RenderResult *render_result,
   };
 
   for (blender::RenderView *render_view =
-           static_cast<blender::RenderView *>(render_result->views.first);
+           static_cast<blender::RenderView *>(render_result->views.first());
        render_view;
        render_view = render_view->next)
   {
@@ -263,7 +263,7 @@ void render_result_apply_display_window(blender::RenderResult *render_result,
   }
 
   for (blender::RenderLayer *render_layer =
-           static_cast<blender::RenderLayer *>(render_result->layers.first);
+           static_cast<blender::RenderLayer *>(render_result->layers.first());
        render_layer;
        render_layer = render_layer->next)
   {
@@ -280,7 +280,7 @@ void render_result_apply_display_window(blender::RenderResult *render_result,
     }
 
     for (blender::RenderPass *render_pass =
-             static_cast<blender::RenderPass *>(render_layer->passes.first);
+             static_cast<blender::RenderPass *>(render_layer->passes.first());
          render_pass;
          render_pass = render_pass->next)
     {
