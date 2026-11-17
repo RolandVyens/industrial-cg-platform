@@ -99,11 +99,11 @@ static void crashlog_file_generate(const char *filepath, const void *os_info)
   fflush(stdout);
 
 #  ifndef BUILD_DATE
-  SNPRINTF(header, "# " BLEND_VERSION_FMT ", Unknown revision\n", BLEND_VERSION_ARG);
+  SNPRINTF(header, "# %s, Unknown revision\n", BKE_blender_product_version_string());
 #  else
   SNPRINTF(header,
-           "# " BLEND_VERSION_FMT ", Commit date: %s %s, Hash %s\n",
-           BLEND_VERSION_ARG,
+           "# %s, Commit date: %s %s, Hash %s\n",
+           BKE_blender_product_version_string(),
            build_commit_date,
            build_commit_time,
            build_hash);
@@ -201,9 +201,9 @@ extern LONG WINAPI windows_exception_handler(EXCEPTION_POINTERS *ExceptionInfo)
         std::string version;
 #    ifndef BUILD_DATE
         const char *build_hash = G_MAIN ? G_MAIN->build_hash : "unknown";
-        version = std::string(BKE_blender_version_string()) + ", hash: `" + build_hash + "`";
+        version = std::string(BKE_blender_product_version_string()) + ", hash: `" + build_hash + "`";
 #    else
-        version = std::string(BKE_blender_version_string()) +
+        version = std::string(BKE_blender_product_version_string()) +
                   ", Commit date: " + build_commit_date + " " + build_commit_time + ", hash: `" +
                   build_hash + "`";
 #    endif

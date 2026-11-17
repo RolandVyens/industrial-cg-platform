@@ -110,3 +110,5 @@
 *.rgb filter=lfs diff=lfs merge=lfs -text
 *.btx filter=lfs diff=lfs merge=lfs -text
 scripts/modules/_bpy_internal/assets/remote_library/*_openapi.py linguist-generated=true
+# Keep only ICP splash artwork in ordinary Git. Upstream history stays unchanged.
+/release/datafiles/splash.png -filter -diff -merge -text

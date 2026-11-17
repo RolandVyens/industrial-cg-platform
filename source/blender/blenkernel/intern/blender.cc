@@ -101,6 +101,22 @@ static char blender_version_string[48] = "";
 /* Only includes patch if non-zero. */
 static char blender_version_string_compact[48] = "";
 
+static char blender_product_version_string[96] = "";
+
+static void blender_product_version_string_from_brand(char *str_buff,
+                                                      const size_t str_buff_maxncpy,
+                                                      const char *brand)
+{
+  const char *brand_suffix = brand ? brand : "";
+  const char *brand_separator = brand_suffix[0] ? " " : "";
+  BLI_snprintf_utf8(str_buff,
+                    str_buff_maxncpy,
+                    "Blender %s%s%s",
+                    blender_version_string,
+                    brand_separator,
+                    brand_suffix);
+}
+
 static void blender_version_init()
 {
   const char *version_cycle = "";
@@ -128,19 +144,26 @@ static void blender_version_init()
   const char *version_suffix = BKE_blender_version_is_lts() ? " LTS" : "";
 
   SNPRINTF_UTF8(blender_version_string,
-                "%d.%01d.%d%s%s",
+                "%d.%01d.%d%s%s%s",
                 BLENDER_VERSION / 100,
                 BLENDER_VERSION % 100,
                 BLENDER_VERSION_PATCH,
+                BLENDER_VERSION_DATE_SUFFIX,
                 version_suffix,
                 version_cycle);
 
   SNPRINTF_UTF8(blender_version_string_compact,
-                "%d.%01d.%d%s",
+                "%d.%01d.%d%s%s",
                 BLENDER_VERSION / 100,
                 BLENDER_VERSION % 100,
                 BLENDER_VERSION_PATCH,
+                BLENDER_VERSION_DATE_SUFFIX,
                 version_cycle_compact);
+
+  blender_product_version_string_from_brand(
+      blender_product_version_string,
+      sizeof(blender_product_version_string),
+      BLENDER_VERSION_BRAND_SUFFIX);
 }
 
 const char *BKE_blender_version_string()
@@ -151,6 +174,24 @@ const char *BKE_blender_version_string()
 const char *BKE_blender_version_string_compact()
 {
   return blender_version_string_compact;
+}
+
+const char *BKE_blender_product_version_string()
+{
+  if (blender_product_version_string[0] == '\0') {
+    blender_version_init();
+  }
+  return blender_product_version_string;
+}
+
+void BKE_blender_product_version_string_from_brand(char *str_buff,
+                                                   const size_t str_buff_maxncpy,
+                                                   const char *brand)
+{
+  if (blender_version_string[0] == '\0') {
+    blender_version_init();
+  }
+  blender_product_version_string_from_brand(str_buff, str_buff_maxncpy, brand);
 }
 
 void BKE_blender_version_blendfile_string_from_values(char *str_buff,

@@ -756,6 +756,7 @@ if(WITH_GTESTS)
     intern/attribute_storage_test.cc
     intern/bake_items_serialize_test.cc
     intern/bpath_test.cc
+    intern/blender_version_test.cc
     intern/brush_test.cc
     intern/cryptomatte_test.cc
     intern/curves_geometry_test.cc

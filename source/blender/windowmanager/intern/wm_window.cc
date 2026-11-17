@@ -691,7 +691,10 @@ static std::string wm_window_title_text(
     }
   }
 
-  win_title.append(fmt::format(" - Blender {}", BKE_blender_version_string()));
+  char product_version[128];
+  BKE_blender_product_version_string_from_brand(
+      product_version, sizeof(product_version), IFACE_("Industrial CG Platform"));
+  win_title.append(fmt::format(" - {}", product_version));
 
   return win_title;
 }
