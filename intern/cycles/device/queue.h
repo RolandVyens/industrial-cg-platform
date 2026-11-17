@@ -120,7 +120,8 @@ class DeviceQueue {
   virtual ~DeviceQueue();
 
   /* Number of concurrent states to process for integrator,
-   * based on number of cores and/or available memory. */
+   * based on number of cores and/or available memory. A zero state size queries
+   * the device baseline before a scene layout is known. */
   virtual int num_concurrent_states(const size_t state_size) const;
 
   /* Number of partitions of sorted shaders, that improves memory locality of

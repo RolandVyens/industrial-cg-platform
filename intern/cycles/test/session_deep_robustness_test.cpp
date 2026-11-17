@@ -5,6 +5,7 @@
  * do not qualify GPU DMA, multiple physical devices or native renderer paths. */
 #include "device/deep_queue_memory.h"
 #include "device/device.h"
+#include "device/queue.h"
 #include "integrator/deep_bounded_publication.h"
 #include "integrator/deep_bounded_plan.h"
 #include "integrator/deep_bounded_layout.h"
@@ -393,4 +394,53 @@ TEST(DeepRobustness, deferred_standalone_lease_keeps_final_beauty_after_producti
 }
 
 }  // namespace
+
+namespace {
+class DeepAdmissionQueue : public DeviceQueue {
+ public:
+  explicit DeepAdmissionQueue(Device *owner) : DeviceQueue(owner) {}
+  mutable int memory_queries = 0;
+  void init_execution() override {}
+  void load_image_info() override {}
+  bool enqueue(DeviceKernel, int, const DeviceKernelArguments &) override { return false; }
+  bool synchronize() override { return true; }
+  void zero_to_device(device_memory &) override {}
+  void copy_to_device(device_memory &) override {}
+  void copy_from_device(device_memory &) override {}
+  void *copy_from_device_synchronized(device_memory &, vector<uint8_t> &) override
+  {
+    return nullptr;
+  }
+ protected:
+  ConcurrentStatesParams concurrent_states_params() const override
+  {
+    ConcurrentStatesParams params;
+    params.baseline = 262144;
+    params.min = 65536;
+    params.max = 262144;
+    params.reserve_percent = 0;
+    return params;
+  }
+  void get_memory_info(size_t &total, size_t &free) const override
+  {
+    ++memory_queries;
+    total = free = 4 * 1024 * 1024;
+  }
+};
+}  // namespace
+
+TEST(DeepRobustness, DeepConcurrentStatesBeforeSceneUpload)
+{
+  Stats stats;
+  Profiler profiler;
+  auto device = Device::create(DeviceInfo(), stats, profiler, true);
+  DeepAdmissionQueue queue(device.get());
+  /* Tile admission runs before the first scene upload has a state layout. */
+  EXPECT_EQ(queue.num_concurrent_states(0), 262144);
+  EXPECT_EQ(queue.memory_queries, 0);
+  /* The later real layout must still honor the native memory-based limit. */
+  EXPECT_EQ(queue.num_concurrent_states(1024), 65536);
+  EXPECT_EQ(queue.memory_queries, 1);
+}
+
 CCL_NAMESPACE_END

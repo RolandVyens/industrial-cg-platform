@@ -43,8 +43,9 @@ int DeviceQueue::num_concurrent_states(const size_t state_size) const
   const int64_t max_num_states = max(params.min, params.max);
   int64_t num_states = baseline;
 
-  /* Adjust to available memory, unless the number of states is fixed. */
-  if (min_num_states < max_num_states) {
+  /* Deep tile admission also queries before the first scene upload. Until a state
+   * layout exists, use the device baseline and defer memory adaptation. */
+  if (state_size != 0 && min_num_states < max_num_states) {
     size_t total_memory = 0;
     size_t free_memory = 0;
     get_memory_info(total_memory, free_memory);
