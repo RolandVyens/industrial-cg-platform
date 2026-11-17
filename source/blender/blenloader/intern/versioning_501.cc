@@ -796,19 +796,18 @@ void blo_do_versions_501(FileData * /*fd*/, Library * /*lib*/, Main *bmain)
   if (!MAIN_VERSION_FILE_ATLEAST(bmain, 502, 4)) {
     constexpr float default_deep_merge_tolerance = 0.01f;
 
-    for (Scene *scene : bmain->scenes)
-    {
-      scene->r.im_format.deep_merge_tolerance = default_deep_merge_tolerance;
-      scene->r.im_format.deep_alpha_merge_tolerance = default_deep_merge_tolerance;
-      scene->r.bake.im_format.deep_merge_tolerance = default_deep_merge_tolerance;
-      scene->r.bake.im_format.deep_alpha_merge_tolerance = default_deep_merge_tolerance;
+    for (Scene &scene : bmain->scenes) {
+      scene.r.im_format.deep_merge_tolerance = default_deep_merge_tolerance;
+      scene.r.im_format.deep_alpha_merge_tolerance = default_deep_merge_tolerance;
+      scene.r.bake.im_format.deep_merge_tolerance = default_deep_merge_tolerance;
+      scene.r.bake.im_format.deep_alpha_merge_tolerance = default_deep_merge_tolerance;
     }
 
     FOREACH_NODETREE_BEGIN (bmain, node_tree, id) {
-      for (bNode *node : node_tree->nodes) {
-        if (node->type_legacy == CMP_NODE_OUTPUT_FILE && node->storage) {
+      for (bNode &node : node_tree->nodes) {
+        if (node.type_legacy == CMP_NODE_OUTPUT_FILE && node.storage) {
           NodeCompositorFileOutput *storage = static_cast<NodeCompositorFileOutput *>(
-              node->storage);
+              node.storage);
           storage->format.deep_merge_tolerance = default_deep_merge_tolerance;
           storage->format.deep_alpha_merge_tolerance = default_deep_merge_tolerance;
           for (int i = 0; i < storage->items_count; i++) {
