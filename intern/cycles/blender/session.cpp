@@ -9,6 +9,7 @@
 
 #include "BKE_image_format.hh"
 #include "BKE_main.hh"
+#include "BKE_blender_project.hh"
 #include "BKE_path_templates.hh"
 #include "BKE_report.hh"
 #include "BKE_scene.hh"
@@ -152,7 +153,9 @@ bool render_output_filepath_for_still(const blender::Main *b_main,
 
   const char *relbase = blender::BKE_main_blendfile_path(b_main);
   blender::bke::path_templates::VariableMap template_variables;
-  blender::BKE_add_template_variables_general(template_variables, &b_scene->id);
+  blender::BKE_blender_project_read_callback(b_main, [&](const blender::bke::BlenderProject *project) {
+    blender::BKE_add_template_variables_general(template_variables, &b_scene->id, project);
+  });
   blender::BKE_add_template_variables_for_render_path(template_variables, *b_scene);
 
   const blender::Vector<blender::bke::path_templates::Error> errors =
@@ -1665,7 +1668,6 @@ void BlenderSession::view_draw(const int w, const int h)
           width,
           height,
           false);
-      const bool session_pause = BlenderSync::get_session_pause(*b_scene, background);
 
       if (view_paused == false) {
         session->reset(session_params, buffer_params);
