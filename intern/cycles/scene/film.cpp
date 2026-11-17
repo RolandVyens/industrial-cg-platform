@@ -8,6 +8,7 @@
 #include "scene/bake.h"
 #include "scene/camera.h"
 #include "scene/integrator.h"
+#include "scene/lightgroup_pass.h"
 #include "scene/mesh.h"
 #include "scene/object.h"
 #include "scene/scene.h"
@@ -18,6 +19,8 @@
 #include "util/math.h"
 #include "util/math_cdf.h"
 #include "util/time.h"
+
+#include <cstring>
 
 CCL_NAMESPACE_BEGIN
 
@@ -81,6 +84,31 @@ static vector<float> filter_table(FilterType type, float width)
       filter_table);
 
   return filter_table;
+}
+
+static vector<int> lightgroup_split_index_map(const Scene *scene)
+{
+  if (scene->lightgroups.empty()) {
+    return {};
+  }
+
+  vector<bool> has_split_lightgroup(scene->lightgroups.size(), false);
+
+  for (const Pass *pass : scene->passes) {
+    if (pass->get_lightgroup().empty() || pass->get_type() == PASS_COMBINED || !pass->is_written())
+    {
+      continue;
+    }
+
+    const auto it = scene->lightgroups.find(pass->get_lightgroup());
+    if (it == scene->lightgroups.end()) {
+      continue;
+    }
+
+    has_split_lightgroup[it->second] = true;
+  }
+
+  return compact_lightgroup_split_indices(has_split_lightgroup);
 }
 
 /* Film */
@@ -199,6 +227,19 @@ void Film::device_update(Device *device, DeviceScene *dscene, Scene *scene)
   kfilm->pass_volume_transmit_denoised = PASS_UNUSED;
   kfilm->pass_volume_majorant = PASS_UNUSED;
   kfilm->pass_lightgroup = PASS_UNUSED;
+  kfilm->pass_lightgroup_diffuse = PASS_UNUSED;
+  kfilm->pass_lightgroup_diffuse_direct = PASS_UNUSED;
+  kfilm->pass_lightgroup_diffuse_indirect = PASS_UNUSED;
+  kfilm->pass_lightgroup_glossy = PASS_UNUSED;
+  kfilm->pass_lightgroup_glossy_direct = PASS_UNUSED;
+  kfilm->pass_lightgroup_glossy_indirect = PASS_UNUSED;
+  kfilm->pass_lightgroup_transmission = PASS_UNUSED;
+  kfilm->pass_lightgroup_transmission_direct = PASS_UNUSED;
+  kfilm->pass_lightgroup_transmission_indirect = PASS_UNUSED;
+  kfilm->pass_lightgroup_volume = PASS_UNUSED;
+  kfilm->pass_lightgroup_volume_direct = PASS_UNUSED;
+  kfilm->pass_lightgroup_volume_indirect = PASS_UNUSED;
+  kfilm->lightgroup_split_index_count = 0;
 
   /* Mark passes as unused so that the kernel knows the pass is inaccessible. */
   kfilm->pass_denoising_albedo = PASS_UNUSED;
@@ -221,7 +262,6 @@ void Film::device_update(Device *device, DeviceScene *dscene, Scene *scene)
   bool have_cryptomatte = false;
   bool have_aov_color = false;
   bool have_aov_value = false;
-  bool have_lightgroup = false;
 
   for (size_t i = 0; i < scene->passes.size(); i++) {
     const Pass *pass = scene->passes[i];
@@ -269,10 +309,12 @@ void Film::device_update(Device *device, DeviceScene *dscene, Scene *scene)
     }
 
     if (!pass->get_lightgroup().empty()) {
-      if (!have_lightgroup) {
-        kfilm->pass_lightgroup = kfilm->pass_stride;
-        have_lightgroup = true;
+      int *lightgroup_offset = lightgroup_pass_offset(*kfilm, pass->get_type());
+
+      if (lightgroup_offset != nullptr && *lightgroup_offset == PASS_UNUSED) {
+        *lightgroup_offset = kfilm->pass_stride;
       }
+
       kfilm->pass_stride += pass->get_info().num_components;
       continue;
     }
@@ -475,6 +517,19 @@ void Film::device_update(Device *device, DeviceScene *dscene, Scene *scene)
   if (denoising_pass_use_albedo_roughness_weighting) {
     kfilm->denoising_pass_options_flag |= DENOISING_PASS_USE_ALBEDO_ROUGHNESS_WEIGHTING;
   }
+
+  vector<int> split_index_map = lightgroup_split_index_map(scene);
+  if (split_index_map.empty()) {
+    dscene->lightgroup_split_index.free();
+  }
+  else {
+    int *device_split_index_map = dscene->lightgroup_split_index.alloc(split_index_map.size());
+    memcpy(device_split_index_map, split_index_map.data(), split_index_map.size() * sizeof(int));
+    dscene->lightgroup_split_index.copy_to_device();
+    dscene->lightgroup_split_index.clear_modified();
+  }
+
+  kfilm->lightgroup_split_index_count = static_cast<int>(split_index_map.size());
 
   clear_modified();
 }

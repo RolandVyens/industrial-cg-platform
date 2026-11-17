@@ -5,8 +5,11 @@
 #pragma once
 
 #include "kernel/film/write.h"
+#include "kernel/integrator/state_util.h"
 
 #include "kernel/integrator/shadow_catcher.h"
+
+#include "kernel/camera/camera.h"
 
 #include "kernel/sample/pattern.h"
 #include "util/atomic.h"
@@ -154,6 +157,48 @@ ccl_device_forceinline void film_clamp_light(KernelGlobals kg,
 /* --------------------------------------------------------------------
  * Adaptive sampling.
  */
+
+ccl_device_inline void film_write_lightgroup_pass(ccl_global float *ccl_restrict buffer,
+                                                  const int pass_offset,
+                                                  const int lightgroup,
+                                                  const Spectrum contribution)
+{
+  if (lightgroup == LIGHTGROUP_NONE || pass_offset == PASS_UNUSED) {
+    return;
+  }
+
+  film_write_pass_spectrum(buffer + pass_offset + 3 * lightgroup, contribution);
+}
+
+ccl_device_inline int film_get_split_lightgroup_index(KernelGlobals kg, const int lightgroup)
+{
+  if (lightgroup == LIGHTGROUP_NONE || lightgroup < 0 ||
+      lightgroup >= kernel_data.film.lightgroup_split_index_count)
+  {
+    return LIGHTGROUP_NONE;
+  }
+
+  const int split_lightgroup = kernel_data_fetch(lightgroup_split_index, lightgroup);
+  return (split_lightgroup >= 0) ? split_lightgroup : LIGHTGROUP_NONE;
+}
+
+ccl_device_inline void film_write_lightgroup_split_pass(KernelGlobals kg,
+                                                        ccl_global float *ccl_restrict buffer,
+                                                        const int pass_offset,
+                                                        const int lightgroup,
+                                                        const Spectrum contribution)
+{
+  if (pass_offset == PASS_UNUSED) {
+    return;
+  }
+
+  const int split_lightgroup = film_get_split_lightgroup_index(kg, lightgroup);
+  if (split_lightgroup == LIGHTGROUP_NONE) {
+    return;
+  }
+
+  film_write_pass_spectrum(buffer + pass_offset + 3 * split_lightgroup, contribution);
+}
 
 ccl_device_inline int film_write_sample(KernelGlobals kg,
                                         ConstIntegratorState state,
@@ -396,7 +441,9 @@ ccl_device_inline void film_write_emission_or_background_pass(
     Spectrum contribution,
     ccl_global float *ccl_restrict buffer,
     const int pass,
-    const int lightgroup = LIGHTGROUP_NONE)
+    const bool is_background,
+    const int lightgroup = LIGHTGROUP_NONE,
+    const bool split_lightgroup_lobes = false)
 {
   if (!(kernel_data.film.light_pass_flag & PASS_ANY)) {
     return;
@@ -419,14 +466,20 @@ ccl_device_inline void film_write_emission_or_background_pass(
 #  endif /* __DENOISING_FEATURES__ */
 
   const bool is_shadowcatcher = (path_flag & PATH_RAY_SHADOW_CATCHER_HIT) != 0;
-  if (!is_shadowcatcher && lightgroup != LIGHTGROUP_NONE &&
-      kernel_data.film.pass_lightgroup != PASS_UNUSED)
-  {
-    film_write_pass_spectrum(buffer + kernel_data.film.pass_lightgroup + 3 * lightgroup,
-                             contribution);
+  if (!is_shadowcatcher) {
+    film_write_lightgroup_pass(buffer, kernel_data.film.pass_lightgroup, lightgroup, contribution);
   }
 
   if (!(path_flag & PATH_RAY_ANY_PASS)) {
+    if (!is_shadowcatcher && is_background) {
+      /* Camera-visible world background has no native surface/volume lobe label.
+       * Keep Combined_<world> reconstructable by assigning it to the least-wrong existing bucket:
+       * diffuse direct. */
+      film_write_lightgroup_split_pass(
+          kg, buffer, kernel_data.film.pass_lightgroup_diffuse, lightgroup, contribution);
+      film_write_lightgroup_split_pass(
+          kg, buffer, kernel_data.film.pass_lightgroup_diffuse_direct, lightgroup, contribution);
+    }
     /* Directly visible, write to emission or background pass. */
     pass_offset = pass;
   }
@@ -436,45 +489,103 @@ ccl_device_inline void film_write_emission_or_background_pass(
     return;
   }
   else if (kernel_data.kernel_features & KERNEL_FEATURE_LIGHT_PASSES) {
+    /* Keep emissive-surface events in Combined_<lg> only by default.
+     *
+     * World background always splits into the existing lobe family. Ordinary light objects may
+     * optionally do the same when their caller provides pass weights for reflective/transmissive
+     * visibility, while mesh emission remains combined-only.
+     *
+     * Use explicit contribution kind instead of comparing pass offsets: when both the background
+     * pass and emission pass are disabled they both become PASS_UNUSED, and pass equality no
+     * longer identifies whether this came from the world background or from emissive geometry.
+     */
+    const bool write_lightgroup_lobes = is_background || split_lightgroup_lobes;
+
     if (path_flag & PATH_RAY_SURFACE_PASS) {
       /* Indirectly visible through reflection. */
       const Spectrum diffuse_weight = INTEGRATOR_STATE(state, path, pass_diffuse_weight);
       const Spectrum glossy_weight = INTEGRATOR_STATE(state, path, pass_glossy_weight);
+      const Spectrum transmission_weight = one_spectrum() - diffuse_weight - glossy_weight;
+      const Spectrum diffuse_contribution = diffuse_weight * contribution;
+      const Spectrum glossy_contribution = glossy_weight * contribution;
+      const Spectrum transmission_contribution = transmission_weight * contribution;
+      const bool is_direct = (INTEGRATOR_STATE(state, path, bounce) == 1);
 
       /* Glossy */
-      const int glossy_pass_offset = ((INTEGRATOR_STATE(state, path, bounce) == 1) ?
-                                          kernel_data.film.pass_glossy_direct :
-                                          kernel_data.film.pass_glossy_indirect);
+      const int glossy_pass_offset = is_direct ? kernel_data.film.pass_glossy_direct :
+                                                 kernel_data.film.pass_glossy_indirect;
       if (glossy_pass_offset != PASS_UNUSED) {
-        film_write_pass_spectrum(buffer + glossy_pass_offset, glossy_weight * contribution);
+        film_write_pass_spectrum(buffer + glossy_pass_offset, glossy_contribution);
       }
 
       /* Transmission */
-      const int transmission_pass_offset = ((INTEGRATOR_STATE(state, path, bounce) == 1) ?
-                                                kernel_data.film.pass_transmission_direct :
-                                                kernel_data.film.pass_transmission_indirect);
+      const int transmission_pass_offset = is_direct ? kernel_data.film.pass_transmission_direct :
+                                                       kernel_data.film.pass_transmission_indirect;
 
       if (transmission_pass_offset != PASS_UNUSED) {
-        /* Transmission is what remains if not diffuse and glossy, not stored explicitly to save
-         * GPU memory. */
-        const Spectrum transmission_weight = one_spectrum() - diffuse_weight - glossy_weight;
-        film_write_pass_spectrum(buffer + transmission_pass_offset,
-                                 transmission_weight * contribution);
+        film_write_pass_spectrum(buffer + transmission_pass_offset, transmission_contribution);
+      }
+
+      if (write_lightgroup_lobes) {
+        film_write_lightgroup_split_pass(kg,
+                                         buffer,
+                                         kernel_data.film.pass_lightgroup_diffuse,
+                                         lightgroup,
+                                         diffuse_contribution);
+        film_write_lightgroup_split_pass(
+            kg, buffer, kernel_data.film.pass_lightgroup_glossy, lightgroup, glossy_contribution);
+        film_write_lightgroup_split_pass(kg,
+                                         buffer,
+                                         kernel_data.film.pass_lightgroup_transmission,
+                                         lightgroup,
+                                         transmission_contribution);
+        film_write_lightgroup_split_pass(kg,
+                                         buffer,
+                                         is_direct ?
+                                             kernel_data.film.pass_lightgroup_diffuse_direct :
+                                             kernel_data.film.pass_lightgroup_diffuse_indirect,
+                                         lightgroup,
+                                         diffuse_contribution);
+        film_write_lightgroup_split_pass(kg,
+                                         buffer,
+                                         is_direct ?
+                                             kernel_data.film.pass_lightgroup_glossy_direct :
+                                             kernel_data.film.pass_lightgroup_glossy_indirect,
+                                         lightgroup,
+                                         glossy_contribution);
+        film_write_lightgroup_split_pass(
+            kg,
+            buffer,
+            is_direct ? kernel_data.film.pass_lightgroup_transmission_direct :
+                        kernel_data.film.pass_lightgroup_transmission_indirect,
+            lightgroup,
+            transmission_contribution);
       }
 
       /* Reconstruct diffuse subset of throughput. */
-      pass_offset = (INTEGRATOR_STATE(state, path, bounce) == 1) ?
-                        kernel_data.film.pass_diffuse_direct :
-                        kernel_data.film.pass_diffuse_indirect;
+      pass_offset = is_direct ? kernel_data.film.pass_diffuse_direct :
+                                kernel_data.film.pass_diffuse_indirect;
       if (pass_offset != PASS_UNUSED) {
-        contribution *= diffuse_weight;
+        contribution = diffuse_contribution;
       }
     }
     else if (path_flag & PATH_RAY_VOLUME_PASS) {
       /* Indirectly visible through volume. */
-      pass_offset = (INTEGRATOR_STATE(state, path, bounce) == 1) ?
-                        kernel_data.film.pass_volume_direct :
-                        kernel_data.film.pass_volume_indirect;
+      const bool is_direct = (INTEGRATOR_STATE(state, path, bounce) == 1);
+      pass_offset = is_direct ? kernel_data.film.pass_volume_direct :
+                                kernel_data.film.pass_volume_indirect;
+
+      if (write_lightgroup_lobes) {
+        film_write_lightgroup_split_pass(
+            kg, buffer, kernel_data.film.pass_lightgroup_volume, lightgroup, contribution);
+        film_write_lightgroup_split_pass(kg,
+                                         buffer,
+                                         is_direct ?
+                                             kernel_data.film.pass_lightgroup_volume_direct :
+                                             kernel_data.film.pass_lightgroup_volume_indirect,
+                                         lightgroup,
+                                         contribution);
+      }
     }
   }
 
@@ -530,10 +641,7 @@ ccl_device_inline void film_write_direct_light(KernelGlobals kg,
 
     /* Write lightgroup pass. LIGHTGROUP_NONE is ~0 so decode from unsigned to signed */
     const int lightgroup = (int)(INTEGRATOR_STATE(state, shadow_path, lightgroup)) - 1;
-    if (lightgroup != LIGHTGROUP_NONE && kernel_data.film.pass_lightgroup != PASS_UNUSED) {
-      film_write_pass_spectrum(buffer + kernel_data.film.pass_lightgroup + 3 * lightgroup,
-                               contribution);
-    }
+    film_write_lightgroup_pass(buffer, kernel_data.film.pass_lightgroup, lightgroup, contribution);
 
     if (kernel_data.kernel_features & KERNEL_FEATURE_LIGHT_PASSES) {
       int pass_offset = PASS_UNUSED;
@@ -542,41 +650,104 @@ ccl_device_inline void film_write_direct_light(KernelGlobals kg,
         /* Indirectly visible through reflection. */
         const Spectrum diffuse_weight = INTEGRATOR_STATE(state, shadow_path, pass_diffuse_weight);
         const Spectrum glossy_weight = INTEGRATOR_STATE(state, shadow_path, pass_glossy_weight);
+        const Spectrum transmission_weight = one_spectrum() - diffuse_weight - glossy_weight;
+        const Spectrum diffuse_contribution = diffuse_weight * contribution;
+        const Spectrum glossy_contribution = glossy_weight * contribution;
+        const Spectrum transmission_contribution = transmission_weight * contribution;
+        const bool is_direct = (INTEGRATOR_STATE(state, shadow_path, bounce) == 0);
 
         /* Glossy */
-        const int glossy_pass_offset = ((INTEGRATOR_STATE(state, shadow_path, bounce) == 0) ?
-                                            kernel_data.film.pass_glossy_direct :
-                                            kernel_data.film.pass_glossy_indirect);
+        const int glossy_pass_offset = is_direct ? kernel_data.film.pass_glossy_direct :
+                                                   kernel_data.film.pass_glossy_indirect;
         if (glossy_pass_offset != PASS_UNUSED) {
-          film_write_pass_spectrum(buffer + glossy_pass_offset, glossy_weight * contribution);
+          film_write_pass_spectrum(buffer + glossy_pass_offset, glossy_contribution);
         }
 
         /* Transmission */
-        const int transmission_pass_offset = ((INTEGRATOR_STATE(state, shadow_path, bounce) == 0) ?
-                                                  kernel_data.film.pass_transmission_direct :
-                                                  kernel_data.film.pass_transmission_indirect);
+        const int transmission_pass_offset = is_direct ?
+                                                 kernel_data.film.pass_transmission_direct :
+                                                 kernel_data.film.pass_transmission_indirect;
 
         if (transmission_pass_offset != PASS_UNUSED) {
-          /* Transmission is what remains if not diffuse and glossy, not stored explicitly to save
-           * GPU memory. */
-          const Spectrum transmission_weight = one_spectrum() - diffuse_weight - glossy_weight;
-          film_write_pass_spectrum(buffer + transmission_pass_offset,
-                                   transmission_weight * contribution);
+          film_write_pass_spectrum(buffer + transmission_pass_offset, transmission_contribution);
+        }
+
+        const bool has_lightgroup_surface_passes =
+            kernel_data.film.pass_lightgroup_diffuse != PASS_UNUSED ||
+            kernel_data.film.pass_lightgroup_glossy != PASS_UNUSED ||
+            kernel_data.film.pass_lightgroup_transmission != PASS_UNUSED ||
+            kernel_data.film.pass_lightgroup_diffuse_direct != PASS_UNUSED ||
+            kernel_data.film.pass_lightgroup_diffuse_indirect != PASS_UNUSED ||
+            kernel_data.film.pass_lightgroup_glossy_direct != PASS_UNUSED ||
+            kernel_data.film.pass_lightgroup_glossy_indirect != PASS_UNUSED ||
+            kernel_data.film.pass_lightgroup_transmission_direct != PASS_UNUSED ||
+            kernel_data.film.pass_lightgroup_transmission_indirect != PASS_UNUSED;
+        if (has_lightgroup_surface_passes) {
+          film_write_lightgroup_split_pass(kg,
+                                           buffer,
+                                           kernel_data.film.pass_lightgroup_diffuse,
+                                           lightgroup,
+                                           diffuse_contribution);
+          film_write_lightgroup_split_pass(kg,
+                                           buffer,
+                                           kernel_data.film.pass_lightgroup_glossy,
+                                           lightgroup,
+                                           glossy_contribution);
+          film_write_lightgroup_split_pass(kg,
+                                           buffer,
+                                           kernel_data.film.pass_lightgroup_transmission,
+                                           lightgroup,
+                                           transmission_contribution);
+          film_write_lightgroup_split_pass(kg,
+                                           buffer,
+                                           is_direct ?
+                                               kernel_data.film.pass_lightgroup_diffuse_direct :
+                                               kernel_data.film.pass_lightgroup_diffuse_indirect,
+                                           lightgroup,
+                                           diffuse_contribution);
+          film_write_lightgroup_split_pass(kg,
+                                           buffer,
+                                           is_direct ?
+                                               kernel_data.film.pass_lightgroup_glossy_direct :
+                                               kernel_data.film.pass_lightgroup_glossy_indirect,
+                                           lightgroup,
+                                           glossy_contribution);
+          film_write_lightgroup_split_pass(
+              kg,
+              buffer,
+              is_direct ? kernel_data.film.pass_lightgroup_transmission_direct :
+                          kernel_data.film.pass_lightgroup_transmission_indirect,
+              lightgroup,
+              transmission_contribution);
         }
 
         /* Reconstruct diffuse subset of throughput. */
-        pass_offset = (INTEGRATOR_STATE(state, shadow_path, bounce) == 0) ?
-                          kernel_data.film.pass_diffuse_direct :
-                          kernel_data.film.pass_diffuse_indirect;
+        pass_offset = is_direct ? kernel_data.film.pass_diffuse_direct :
+                                  kernel_data.film.pass_diffuse_indirect;
         if (pass_offset != PASS_UNUSED) {
-          contribution *= diffuse_weight;
+          contribution = diffuse_contribution;
         }
       }
       else if (path_flag & PATH_RAY_VOLUME_PASS) {
         /* Indirectly visible through volume. */
-        pass_offset = (INTEGRATOR_STATE(state, shadow_path, bounce) == 0) ?
-                          kernel_data.film.pass_volume_direct :
-                          kernel_data.film.pass_volume_indirect;
+        const bool is_direct = (INTEGRATOR_STATE(state, shadow_path, bounce) == 0);
+        pass_offset = is_direct ? kernel_data.film.pass_volume_direct :
+                                  kernel_data.film.pass_volume_indirect;
+
+        if (kernel_data.film.pass_lightgroup_volume != PASS_UNUSED ||
+            kernel_data.film.pass_lightgroup_volume_direct != PASS_UNUSED ||
+            kernel_data.film.pass_lightgroup_volume_indirect != PASS_UNUSED)
+        {
+          film_write_lightgroup_split_pass(
+              kg, buffer, kernel_data.film.pass_lightgroup_volume, lightgroup, contribution);
+          film_write_lightgroup_split_pass(kg,
+                                           buffer,
+                                           is_direct ?
+                                               kernel_data.film.pass_lightgroup_volume_direct :
+                                               kernel_data.film.pass_lightgroup_volume_indirect,
+                                           lightgroup,
+                                           contribution);
+        }
       }
 
       /* Single write call for GPU coherence. */
@@ -654,7 +825,9 @@ ccl_device_inline void film_write_background(KernelGlobals kg,
                                          contribution,
                                          buffer,
                                          kernel_data.film.pass_background,
-                                         kernel_data.background.lightgroup);
+                                         true,
+                                         kernel_data.background.lightgroup,
+                                         true);
 }
 
 /* Write emission to render buffer. */
@@ -674,7 +847,7 @@ ccl_device_inline void film_write_volume_emission(KernelGlobals kg,
 
   film_write_combined_pass(kg, path_visibility, path_flag, sample, contribution, buffer);
   film_write_emission_or_background_pass(
-      kg, state, contribution, buffer, kernel_data.film.pass_emission, lightgroup);
+      kg, state, contribution, buffer, kernel_data.film.pass_emission, false, lightgroup, false);
 }
 
 ccl_device_inline void film_write_surface_emission(KernelGlobals kg,

@@ -1143,6 +1143,10 @@ if(TEST_SRC_DIR_EXISTS)
 endif()
 
 if(WITH_CYCLES)
+  add_blender_test(
+    lightgroup_lobe_passes
+    --python ${CMAKE_CURRENT_LIST_DIR}/lightgroup_lobe_passes_tests.py
+  )
   add_blender_test_impl(
     shadow_color
     ""

@@ -174,6 +174,103 @@ def system_info():
     return _cycles.system_info()
 
 
+def _effective_object_lightgroup(ob):
+    lightgroup_name = getattr(ob, "lightgroup", "")
+    if lightgroup_name:
+        return lightgroup_name
+
+    parent = getattr(ob, "parent", None)
+    if parent is None:
+        return ""
+
+    return getattr(parent, "lightgroup", "") or ""
+
+
+def _splittable_lightgroups(scene, view_layer):
+    splittable = set()
+
+    for ob in view_layer.objects:
+        if ob.type != 'LIGHT':
+            continue
+
+        lightgroup_name = _effective_object_lightgroup(ob)
+        if lightgroup_name:
+            splittable.add(lightgroup_name)
+
+    world_override = getattr(view_layer, "world_override", None)
+    world = world_override or scene.world
+    if world:
+        world_lightgroup_name = world.lightgroup
+        if world_lightgroup_name:
+            splittable.add(world_lightgroup_name)
+
+    return splittable
+
+
+_LIGHTGROUP_SPLIT_PASS_DESCRIPTORS = (
+    ("use_lightgroup_light_pass_aov_diffuse_combined", "diffuse_"),
+    ("use_lightgroup_light_pass_aov_diffuse_direct", "diffuse_direct_"),
+    ("use_lightgroup_light_pass_aov_diffuse_indirect", "diffuse_indirect_"),
+    ("use_lightgroup_light_pass_aov_glossy_combined", "glossy_"),
+    ("use_lightgroup_light_pass_aov_glossy_direct", "glossy_direct_"),
+    ("use_lightgroup_light_pass_aov_glossy_indirect", "glossy_indirect_"),
+    ("use_lightgroup_light_pass_aov_transmission_combined", "transmission_"),
+    ("use_lightgroup_light_pass_aov_transmission_direct", "transmission_direct_"),
+    ("use_lightgroup_light_pass_aov_transmission_indirect", "transmission_indirect_"),
+    ("use_lightgroup_light_pass_aov_volume_combined", "volume_"),
+    ("use_lightgroup_light_pass_aov_volume_direct", "volume_direct_"),
+    ("use_lightgroup_light_pass_aov_volume_indirect", "volume_indirect_"),
+)
+_LIGHTGROUP_SPLIT_PASS_PREFIXES = tuple(
+    descriptor[1] for descriptor in _LIGHTGROUP_SPLIT_PASS_DESCRIPTORS
+)
+
+
+def _is_lightgroup_split_pass_name(name):
+    return name.startswith(_LIGHTGROUP_SPLIT_PASS_PREFIXES)
+
+
+_LIGHTGROUP_GENERATED_FILE_OUTPUT_ITEMS_PROP = "cycles_lightgroup_split_generated_items"
+_RENDER_PASS_NAME_MAX_UTF8_BYTES = 63
+
+
+def _lightgroup_generated_file_output_item_names(node):
+    value = node.get(_LIGHTGROUP_GENERATED_FILE_OUTPUT_ITEMS_PROP, ())
+    if isinstance(value, str):
+        return {value} if value else set()
+
+    try:
+        return {str(name) for name in value if name}
+    except TypeError:
+        return set()
+
+
+def _set_lightgroup_generated_file_output_item_names(node, item_names):
+    if item_names:
+        node[_LIGHTGROUP_GENERATED_FILE_OUTPUT_ITEMS_PROP] = sorted(item_names)
+    elif _LIGHTGROUP_GENERATED_FILE_OUTPUT_ITEMS_PROP in node:
+        del node[_LIGHTGROUP_GENERATED_FILE_OUTPUT_ITEMS_PROP]
+
+
+def _lightgroup_pass_name(prefix, lightgroup_index, lightgroup_name, used_names):
+    preferred_name = prefix + lightgroup_name
+    if (
+        len(preferred_name.encode("utf-8")) <= _RENDER_PASS_NAME_MAX_UTF8_BYTES
+        and preferred_name not in used_names
+    ):
+        pass_name = preferred_name
+    else:
+        fallback_base = f"{prefix}__lg{lightgroup_index}"
+        pass_name = fallback_base
+        suffix = 1
+        while pass_name in used_names:
+            pass_name = f"{fallback_base}_{suffix}"
+            suffix += 1
+
+    used_names.add(pass_name)
+    return pass_name
+
+
 def list_render_passes(scene, srl):
     import _cycles
     from bpy.app.translations import pgettext_n as n_
@@ -262,8 +359,42 @@ def list_render_passes(scene, srl):
             yield (aov.name, "RGBA", 'COLOR')
 
     # Light groups.
-    for lightgroup in srl.lightgroups:
-        yield ("Combined_%s" % lightgroup.name, "RGB", 'COLOR')
+    lightgroup_names = [lightgroup.name for lightgroup in srl.lightgroups]
+    used_lightgroup_pass_names = set()
+    for lightgroup_index, lightgroup_name in enumerate(lightgroup_names):
+        yield (
+            _lightgroup_pass_name(
+                "Combined_", lightgroup_index, lightgroup_name, used_lightgroup_pass_names
+            ),
+            "RGB",
+            'COLOR',
+        )
+
+    enabled_split_passes = []
+    if crl.use_lightgroup_light_pass_aovs:
+        enabled_split_passes = [
+            descriptor
+            for descriptor in _LIGHTGROUP_SPLIT_PASS_DESCRIPTORS
+            if getattr(crl, descriptor[0])
+        ]
+
+    if enabled_split_passes and lightgroup_names:
+        all_lightgroups = set(lightgroup_names)
+        splittable_lightgroups = _splittable_lightgroups(scene, srl) & all_lightgroups
+        for lightgroup_index, lightgroup_name in enumerate(lightgroup_names):
+            if lightgroup_name not in splittable_lightgroups:
+                continue
+            for _property_name, pass_name_prefix in enabled_split_passes:
+                yield (
+                    _lightgroup_pass_name(
+                        pass_name_prefix,
+                        lightgroup_index,
+                        lightgroup_name,
+                        used_lightgroup_pass_names,
+                    ),
+                    "RGB",
+                    'COLOR',
+                )
 
     # Path guiding debug passes.
     if _cycles.with_debug and scene.cycles.use_guiding:
@@ -275,3 +406,58 @@ def list_render_passes(scene, srl):
 def register_passes(engine, scene, view_layer):
     for name, channelids, channeltype in list_render_passes(scene, view_layer):
         engine.register_pass(scene, view_layer, name, len(channelids), channelids, channeltype)
+
+    prune_stale_lightgroup_split_file_outputs(scene)
+
+
+def prune_stale_lightgroup_split_file_outputs(scene):
+    node_tree = getattr(scene, "compositing_node_group", None)
+    if node_tree is None:
+        node_tree = getattr(scene, "node_tree", None)
+
+    if node_tree is None:
+        return
+
+    valid_pass_names = set()
+    for view_layer in scene.view_layers:
+        valid_pass_names.update(name for name, _, _ in list_render_passes(scene, view_layer))
+
+    for node in node_tree.nodes:
+        if node.type != 'OUTPUT_FILE':
+            continue
+
+        generated_item_names = _lightgroup_generated_file_output_item_names(node)
+        if not generated_item_names:
+            continue
+
+        stale_item_names = []
+        for item in node.file_output_items:
+            item_name = item.name
+            if item_name not in generated_item_names:
+                continue
+            if item_name in valid_pass_names:
+                continue
+            stale_item_names.append(item_name)
+
+        for item_name in stale_item_names:
+            stale_item = node.file_output_items.get(item_name)
+            if stale_item is not None:
+                node.file_output_items.remove(stale_item)
+
+        # Keep a defensive fallback for stale inputs that are not linked to item entries.
+        stale_sockets = []
+        for socket in node.inputs:
+            socket_name = socket.name
+            if socket_name not in generated_item_names:
+                continue
+            if socket_name in valid_pass_names:
+                continue
+            stale_sockets.append(socket)
+
+        for socket in stale_sockets:
+            node.inputs.remove(socket)
+
+        remaining_generated_items = {
+            item.name for item in node.file_output_items if item.name in generated_item_names
+        }
+        _set_lightgroup_generated_file_output_item_names(node, remaining_generated_items)
