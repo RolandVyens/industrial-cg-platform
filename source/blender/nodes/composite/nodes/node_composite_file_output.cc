@@ -487,7 +487,7 @@ class FileOutputOperation : public NodeOperation {
   {
     const NodeCompositorFileOutput &storage = node_storage(this->node());
     const auto report_deep_error = [&](const std::string &message) {
-      this->context().set_info_message(message);
+      this->add_warning(NodeWarningType::Error, message);
       if (compositor::RenderContext *render_context = this->context().render_context()) {
         render_context->set_output_error(message);
       }
