@@ -89,6 +89,8 @@
 #include "RE_deep_output.hh"
 #include "RE_pipeline.h"
 
+#include "RNA_access.hh"
+
 #include "SEQ_relations.hh"
 #include "SEQ_render.hh"
 
@@ -1255,6 +1257,36 @@ static void do_render_compositor_scenes(Render *re, VectorSet<Scene *> &needed_s
   }
 }
 
+static bool scene_exr_overscan_enabled(Scene &scene, const RenderData &render)
+{
+  if (!STREQ(render.engine, "CYCLES") || (render.mode & R_BORDER) != 0) {
+    return false;
+  }
+  PointerRNA scene_ptr = RNA_id_pointer_create(&scene.id);
+  PointerRNA cycles = RNA_pointer_get(&scene_ptr, "cycles");
+  return RNA_struct_find_property(&cycles, "use_overscan") &&
+         RNA_boolean_get(&cycles, "use_overscan");
+}
+
+static bool compositor_has_cross_scene_overscan(Scene &scene,
+                                                const VectorSet<Scene *> &needed_scenes)
+{
+  const Scene *original_scene = DEG_get_original(&scene);
+  const bool main_overscan = scene_exr_overscan_enabled(scene, scene.r);
+  for (Scene *other_scene : needed_scenes) {
+    if (DEG_get_original(other_scene) != original_scene &&
+        render_scene_has_layers_to_render(other_scene, nullptr) &&
+        (main_overscan || scene_exr_overscan_enabled(*other_scene, other_scene->r)))
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+static constexpr const char *cross_scene_overscan_error =
+    "EXR Overscan only supports single-scene rendering";
+
 /* Checks if the given scene has a compositor output. */
 static bool scene_has_compositor_output(const Scene &scene)
 {
@@ -1344,6 +1376,14 @@ static void do_render_compositor(Render *re)
 
   VectorSet<Scene *> needed_scenes_to_render = get_scenes_that_needs_render_by_compositor(
       *re->pipeline_scene_eval);
+
+  if ((re->r.scemode & R_SINGLE_LAYER) == 0 &&
+      compositor_has_cross_scene_overscan(*re->pipeline_scene_eval, needed_scenes_to_render))
+  {
+    BKE_report(re->reports, RPT_ERROR, cross_scene_overscan_error);
+    G.is_break = true;
+    return;
+  }
 
   /* Render the pipeline scene because the compositor is disabled and thus we do a simple render,
    * or the compositor is enabled and requires the scene to be rendered. */
@@ -2050,6 +2090,16 @@ bool RE_disable_save_output_allowed(const bool is_animation, Scene &scene, Repor
   return true;
 }
 
+bool RE_scene_requests_exr_overscan(Scene &scene, const RenderData &render)
+{
+  return scene_exr_overscan_enabled(scene, render) &&
+         (ELEM(render.im_format.imtype,
+               R_IMF_IMTYPE_OPENEXR,
+               R_IMF_IMTYPE_MULTILAYER,
+               R_IMF_IMTYPE_DEEP_EXR) ||
+          RE_scene_has_exr_file_output(&scene));
+}
+
 bool RE_is_rendering_allowed(const Main &bmain,
                              Scene *scene,
                              ViewLayer *single_layer,
@@ -2074,6 +2124,13 @@ bool RE_is_rendering_allowed(const Main &bmain,
   }
   else if (bke::compositor::is_enabled(*scene, bke::compositor::ExecutionMode::Render)) {
     /* Compositor */
+    if (!single_layer && (scene->r.scemode & R_SINGLE_LAYER) == 0 &&
+        compositor_has_cross_scene_overscan(*scene, get_scenes_that_needs_render_by_compositor(*scene)))
+    {
+      BKE_report(reports, RPT_ERROR, cross_scene_overscan_error);
+      return false;
+    }
+
     if (!scene_has_any_compositor_output(*scene)) {
       BKE_report(reports, RPT_ERROR, "No Group Output or File Output nodes in scene");
       return false;
