@@ -67,7 +67,6 @@ namespace path_templates = blender::bke::path_templates;
 NODE_STORAGE_FUNCS(NodeCompositorFileOutput)
 
 namespace {
-constexpr float default_deep_merge_tolerance = 0.01f;
 }  // namespace
 
 static void node_declare(NodeDeclarationBuilder &b)
@@ -548,46 +547,22 @@ class FileOutputOperation : public NodeOperation {
       return;
     }
     const std::vector<std::vector<DeepSample>> &deep_samples = deep_data->pixels;
-    bool write_success = false;
-    float depth_merge_tolerance = storage.format.deep_merge_tolerance;
-    const float alpha_merge_tolerance = storage.format.deep_alpha_merge_tolerance;
-    if (depth_merge_tolerance <= 0.0f && alpha_merge_tolerance > 0.0f) {
-      depth_merge_tolerance = default_deep_merge_tolerance;
-    }
-    if (depth_merge_tolerance > 0.0f) {
-      write_success = IMB_exr_save_deep(deep_samples,
-                                        width,
-                                        height,
-                                        image_path,
-                                        storage.format.exr_codec,
-                                        (storage.format.depth == R_IMF_CHAN_DEPTH_16),
-                                        alpha_only,
-                                        deep_data->has_display_window,
-                                        deep_data->display_size[0],
-                                        deep_data->display_size[1],
-                                        deep_data->display_offset[0],
-                                        deep_data->display_offset[1],
-                                        deep_data->data_offset[0],
-                                        deep_data->data_offset[1],
-                                        depth_merge_tolerance,
-                                        alpha_merge_tolerance);
-    }
-    else {
-      write_success = IMB_exr_save_deep(deep_samples,
-                                        width,
-                                        height,
-                                        image_path,
-                                        storage.format.exr_codec,
-                                        (storage.format.depth == R_IMF_CHAN_DEPTH_16),
-                                        alpha_only,
-                                        deep_data->has_display_window,
-                                        deep_data->display_size[0],
-                                        deep_data->display_size[1],
-                                        deep_data->display_offset[0],
-                                        deep_data->display_offset[1],
-                                        deep_data->data_offset[0],
-                                        deep_data->data_offset[1]);
-    }
+    const bool write_success = IMB_exr_save_deep(deep_samples,
+                                                 width,
+                                                 height,
+                                                 image_path,
+                                                 storage.format.exr_codec,
+                                                 storage.format.depth == R_IMF_CHAN_DEPTH_16,
+                                                 alpha_only,
+                                                 deep_data->has_display_window,
+                                                 deep_data->display_size[0],
+                                                 deep_data->display_size[1],
+                                                 deep_data->display_offset[0],
+                                                 deep_data->display_offset[1],
+                                                 deep_data->data_offset[0],
+                                                 deep_data->data_offset[1],
+                                                 storage.format.deep_merge_tolerance,
+                                                 storage.format.deep_alpha_merge_tolerance);
     if (!write_success) {
       const std::string message = std::string("Failed to write complete Deep EXR: ") + image_path;
       report_deep_error(message);
