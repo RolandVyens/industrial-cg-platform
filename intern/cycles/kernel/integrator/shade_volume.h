@@ -2225,7 +2225,11 @@ ccl_device_forceinline void volume_integrate_homogeneous(KernelGlobals kg,
   const Spectrum transmittance = volume_color_transmittance(coeff.sigma_t, ray_length);
 #  if __DEEP_BOUNDED_POLICY__ > 0
   if (vstate.bounded.reason == BOUNDED_VOLUME_TRACKING) {
-    vstate.bounded = {ray->tmax, BOUNDED_VOLUME_INTERVAL,
+    const bool analytic = ray->tmax == FLT_MAX && deep_bounded_world(kg, state) &&
+                          is_zero(coeff.sigma_s) && coeff.sigma_t.x > 0.0f &&
+                          coeff.sigma_t.x == coeff.sigma_t.y && coeff.sigma_t.x == coeff.sigma_t.z;
+    vstate.bounded = {analytic ? coeff.sigma_t.x : ray->tmax,
+                      analytic ? BOUNDED_VOLUME_HOMOGENEOUS_OPEN : BOUNDED_VOLUME_INTERVAL,
                       __DEEP_BOUNDED_POLICY__ >= 2 && ray_length > 0.0f &&
                           !is_zero(coeff.sigma_t)};
   }
@@ -2702,6 +2706,7 @@ ccl_device bool volume_integrate_null_scattering(KernelGlobals kg,
 
   volume_direct_scatter_mis(ray, vstate, equiangular_coeffs, result);
 #  if __DEEP_BOUNDED_POLICY__ > 0
+  float bounded_terminal_fraction = 0.0f;
   [[maybe_unused]] const bool bounded_permit = !(sd->runtime_flag & SR_CACHE_MISS) &&
       deep_bounded_commit_volume(kg,
                                  state,
@@ -2712,7 +2717,8 @@ ccl_device bool volume_integrate_null_scattering(KernelGlobals kg,
                                  result.indirect_scatter,
                                  result.indirect_t,
                                  __DEEP_BOUNDED_POLICY__ >= 2 &&
-                                     (!is_zero(vstate.emission) || result.direct_scatter));
+                                     (!is_zero(vstate.emission) || result.direct_scatter),
+                                  bounded_terminal_fraction);
 #    if __DEEP_BOUNDED_POLICY__ == 3
   result.bounded_colour_permit = bounded_permit;
 #    endif
@@ -2738,7 +2744,7 @@ ccl_device bool volume_integrate_null_scattering(KernelGlobals kg,
                                  vstate.deep_native_segment,
                                  vstate.deep_expression_head
 #  if __DEEP_BOUNDED_POLICY__ == 3
-                                 , false, bounded_permit
+                                 , false, bounded_permit, bounded_terminal_fraction
 #  endif
                                  );
     }
@@ -3528,7 +3534,17 @@ ccl_device_forceinline bool volume_integrate_ray_marching(
 
 #  if __DEEP_BOUNDED_POLICY__ > 0
       if (vstate.bounded.reason == BOUNDED_VOLUME_TRACKING) {
-        vstate.bounded.event_t = vstep.t.max;
+        const bool open_world = ray->tmax == FLT_MAX && deep_bounded_world(kg, state);
+        /* The biased marcher stretches its steps to the open ray sentinel.
+         * This step end is not a finite medium boundary. */
+        vstate.bounded.event_t = open_world ? FLT_MAX : vstep.t.max;
+        if (open_world && object_step_size == FLT_MAX && (runtime_flag & SR_EXTINCTION) &&
+            is_zero(coeff.sigma_s) && coeff.sigma_t.x > 0.0f &&
+            coeff.sigma_t.x == coeff.sigma_t.y && coeff.sigma_t.x == coeff.sigma_t.z)
+        {
+          vstate.bounded.event_t = coeff.sigma_t.x;
+          vstate.bounded.reason = BOUNDED_VOLUME_HOMOGENEOUS_OPEN;
+        }
 #    if __DEEP_BOUNDED_POLICY__ >= 2
         vstate.bounded.has_extinction |= (runtime_flag & SR_EXTINCTION) && dt > 0.0f &&
                                          !is_zero(coeff.sigma_t);
@@ -3583,6 +3599,7 @@ ccl_device_forceinline bool volume_integrate_ray_marching(
   if (bounded_success && vstate.bounded.reason == BOUNDED_VOLUME_TRACKING) {
     vstate.bounded.reason = BOUNDED_VOLUME_INTERVAL;
   }
+  float bounded_terminal_fraction = 0.0f;
   [[maybe_unused]] const bool bounded_permit = bounded_success &&
       deep_bounded_commit_volume(kg,
                                  state,
@@ -3593,7 +3610,8 @@ ccl_device_forceinline bool volume_integrate_ray_marching(
                                  result.indirect_scatter,
                                  result.indirect_t,
                                  __DEEP_BOUNDED_POLICY__ >= 2 &&
-                                     (!is_zero(accum_emission) || result.direct_scatter));
+                                     (!is_zero(accum_emission) || result.direct_scatter),
+                                 bounded_terminal_fraction);
 #    if __DEEP_BOUNDED_POLICY__ == 3
   result.bounded_colour_permit = bounded_permit;
 #    endif
@@ -3632,7 +3650,7 @@ ccl_device_forceinline bool volume_integrate_ray_marching(
                                  deep_expression_head,
                                  discard_deep_emission
 #  if __DEEP_BOUNDED_POLICY__ == 3
-                                 , bounded_permit
+                                 , bounded_permit, bounded_terminal_fraction
 #  endif
                                  );
     }

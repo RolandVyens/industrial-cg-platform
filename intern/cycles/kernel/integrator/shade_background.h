@@ -258,10 +258,11 @@ integrate_sun_lights(KernelGlobals kg,
 #endif
     /* Write to render buffer. */
     guiding_record_background(kg, state, eval, mis_weight);
-#if __DEEP_BOUNDED_POLICY__ > 0
-    if (deep_bounded_camera_chain(kg, state) &&
-        deep_bounded_kind(INTEGRATOR_STATE(state, path, deep_bounded_slot_kind)) ==
-            DeepBoundedSourceKind::UNBOUND)
+#if __DEEP_BOUNDED_POLICY__ >= 2
+    if (deep_bounded_camera_chain(kg, state) && mis_weight != 0.0f &&
+        (deep_bounded_world(kg, state) ||
+         deep_bounded_kind(INTEGRATOR_STATE(state, path, deep_bounded_slot_kind)) ==
+             DeepBoundedSourceKind::UNBOUND))
     {
       deep_bounded_background(kg, state, true);
     }

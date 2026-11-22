@@ -71,7 +71,7 @@ ccl_device_inline ShaderEvalResult integrate_light_forward(
   guiding_record_surface_emission(kg, state, eval, mis_weight);
   const ccl_global KernelLight *klight = &kernel_data_fetch(lights, isect.prim);
   uint32_t deep_root_handle = 0;
-#if __DEEP_BOUNDED_POLICY__ > 0
+#if __DEEP_BOUNDED_POLICY__ >= 2
   if (deep_bounded_camera_chain(kg, state) && klight->object_id < DEEP_BOUNDED_NONSURFACE) {
     const float depth = camera_z_depth(kg, ray_P + ray_D * isect.t);
     const uint32_t normal = deep_bounded_pack_normal(-ray_D.x, -ray_D.y, -ray_D.z);
