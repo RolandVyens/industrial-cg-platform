@@ -686,7 +686,8 @@ __device__ __forceinline__ uint32_t deep_bounded_publish_terminal(
     if (depths[index] > terminal.z) {
       break;
     }
-    const float alpha = deep_bounded_load<Physical>(output, index).alpha;
+    const float alpha = Physical ? deep_bounded_ptr<const DeepBoundedRGBA>(output.rgba)[index].a :
+                                   deep_bounded_ptr<const float>(output.rgba)[index];
     finite_prefix = deep_bounded_unit(fmaf(1.0f - finite_prefix, alpha, finite_prefix));
   }
   const float q = terminal.alpha;

@@ -220,8 +220,7 @@ ccl_device_forceinline void deep_bounded_set_source(ConstIntegratorState state,
 ccl_device_forceinline bool deep_bounded_append(KernelGlobals kg,
                                                 ConstIntegratorState state,
                                                 const DeepBoundedSourceKind kind,
-                                                DeepCaptureRecord record,
-                                                const float anchor)
+                                                ccl_private DeepCaptureRecord &record)
 {
   const auto &binding = deep_bounded_binding(kg);
   if (!(record.z > 0.0f && record.z_back >= record.z && isfinite(record.z_back) &&
@@ -247,10 +246,11 @@ ccl_device_forceinline bool deep_bounded_append(KernelGlobals kg,
     const float previous_end = deep_bounded_ptr<const float>(binding.raw.z_back)[previous];
     /* Camera volume spans are successive even when the continuation ray starts
      * slightly inside the preceding surface or volume boundary after rounding. */
-    if (previous_end > record.z && previous_end <= record.z_back &&
-        previous_end != DEEP_BOUNDED_WORLD_TERMINAL)
+    if (previous_end > record.z && previous_end != DEEP_BOUNDED_WORLD_TERMINAL &&
+        (previous_end <= record.z_back || previous_end == nextafterf(record.z_back, FLT_MAX)))
     {
       record.z = previous_end;
+      record.z_back = fmaxf(record.z_back, previous_end);
     }
   }
   if (deep_bounded_terminal(record.object, record.shader, record.z, record.z_back)) {
@@ -259,7 +259,7 @@ ccl_device_forceinline bool deep_bounded_append(KernelGlobals kg,
       auto terminal = deep_bounded_load<deep_bounded_physical>(binding.raw, existing);
       terminal.alpha = fmaf(1.0f - terminal.alpha, record.alpha, terminal.alpha);
       deep_bounded_store(binding.raw, existing, terminal);
-      deep_bounded_set_source(state, root, kind, anchor);
+      deep_bounded_set_source(state, root, kind, record.z_back);
       return true;
     }
   }
@@ -301,7 +301,7 @@ ccl_device_forceinline bool deep_bounded_append(KernelGlobals kg,
 #  else
   header = (header & ~DEEP_BOUNDED_COUNT_MASK) | (count + 1);
 #  endif
-  deep_bounded_set_source(state, root, kind, anchor);
+  deep_bounded_set_source(state, root, kind, record.z_back);
   return true;
 }
 
@@ -385,7 +385,7 @@ ccl_device_forceinline void deep_bounded_surface(KernelGlobals kg,
   record.object = uint32_t(sd->object) | DEEP_BOUNDED_ELIGIBLE;
   record.shader = uint32_t(sd->shader);
   record.normal = deep_bounded_pack_normal(sd->Ng.x, sd->Ng.y, sd->Ng.z);
-  deep_bounded_append(kg, state, DeepBoundedSourceKind::POINT, record, record.z);
+  deep_bounded_append(kg, state, DeepBoundedSourceKind::POINT, record);
 }
 
 ccl_device_forceinline void deep_bounded_emissive_point(KernelGlobals kg,
@@ -401,7 +401,7 @@ ccl_device_forceinline void deep_bounded_emissive_point(KernelGlobals kg,
     record.object = object | DEEP_BOUNDED_ELIGIBLE;
     record.shader = shader;
     record.normal = normal;
-    deep_bounded_append(kg, state, DeepBoundedSourceKind::POINT, record, depth);
+    deep_bounded_append(kg, state, DeepBoundedSourceKind::POINT, record);
   }
 }
 
@@ -429,7 +429,7 @@ ccl_device_forceinline bool deep_bounded_world_terminal(KernelGlobals kg,
   record.alpha = alpha;
   record.object = DEEP_BOUNDED_NONSURFACE | DEEP_BOUNDED_ELIGIBLE;
   record.shader = 1;
-  return deep_bounded_append(kg, state, DeepBoundedSourceKind::POINT, record, record.z);
+  return deep_bounded_append(kg, state, DeepBoundedSourceKind::POINT, record);
 }
 
 ccl_device_forceinline void deep_bounded_background(KernelGlobals kg,
@@ -458,7 +458,7 @@ ccl_device_forceinline void deep_bounded_background(KernelGlobals kg,
   record.alpha = colour_only ? 0.0f : deep_bounded_surface_alpha(kg, state, 0.0f, 0.0f);
   record.object = DEEP_BOUNDED_NONSURFACE | DEEP_BOUNDED_ELIGIBLE;
   record.shader = 1;
-  deep_bounded_append(kg, state, DeepBoundedSourceKind::POINT, record, record.z);
+  deep_bounded_append(kg, state, DeepBoundedSourceKind::POINT, record);
 }
 
 enum DeepBoundedVolumeReason : uint32_t {
@@ -480,8 +480,7 @@ ccl_device_forceinline bool deep_bounded_commit_open_volume(
     ccl_private float &terminal_fraction)
 {
   if (sigma > 0.0f && isfinite(sigma)) {
-    const float3 front = ray->P + ray->D * ray->tmin;
-    const float z = camera_z_depth(kg, front);
+    const float z = deep_bounded_ray_depth(kg, ray->P, ray->D, ray->tmin);
     const float safe_back = nextafterf(DEEP_BOUNDED_WORLD_TERMINAL, 0.0f);
     if (z > 0.0f && z < safe_back) {
       float dz = 1.0f; /* Unit direction gives a conservative bound for radial cameras. */
@@ -492,8 +491,9 @@ ccl_device_forceinline bool deep_bounded_commit_open_volume(
       if (dz > 0.0f) {
         constexpr float optical_depth = 6.238324625f; /* ln(512). */
         const float length = fminf(optical_depth / sigma, (safe_back - z) / dz);
-        const float back = camera_z_depth(kg, front + ray->D * length);
+        const float back = deep_bounded_ray_depth(kg, ray->P, ray->D, ray->tmin + length);
         if (length > 0.0f && isfinite(length) && back >= z && back < DEEP_BOUNDED_WORLD_TERMINAL) {
+          /* Normalize against the same finite sentinel used by native transmittance. */
           const float full = -expm1f(-sigma * (ray->tmax - ray->tmin));
           const float part = -expm1f(-sigma * length);
           const float fraction = full > 0.0f ? deep_bounded_unit(part / full) : 0.0f;
@@ -507,7 +507,7 @@ ccl_device_forceinline bool deep_bounded_commit_open_volume(
                                                          (1.0f - record.alpha)) :
                                        0.0f;
           if (record.alpha > 0.0f || (has_radiance && fraction > 0.0f)) {
-            if (!deep_bounded_append(kg, state, DeepBoundedSourceKind::VOLUME, record, back)) {
+            if (!deep_bounded_append(kg, state, DeepBoundedSourceKind::VOLUME, record)) {
               return false;
             }
             if (rest_alpha > 0.0f || (has_radiance && fraction < 1.0f)) {
@@ -516,7 +516,7 @@ ccl_device_forceinline bool deep_bounded_commit_open_volume(
               }
               const uint32_t root = deep_bounded_slot(
                   INTEGRATOR_STATE(state, path, deep_bounded_slot_kind));
-              deep_bounded_set_source(state, root, DeepBoundedSourceKind::VOLUME, back);
+              deep_bounded_set_source(state, root, DeepBoundedSourceKind::VOLUME, record.z_back);
               terminal_fraction = 1.0f - fraction;
             }
             return true;
@@ -590,7 +590,7 @@ ccl_device_forceinline bool deep_bounded_commit_volume(KernelGlobals kg,
   record.z_back = deep_bounded_ray_depth(kg, ray->P, ray->D, end);
   record.alpha = deep_bounded_surface_alpha(kg, state, deep_bounded_unit(t), 0.0f);
   record.object = DEEP_BOUNDED_NONSURFACE | DEEP_BOUNDED_ELIGIBLE;
-  return deep_bounded_append(kg, state, DeepBoundedSourceKind::VOLUME, record, record.z_back);
+  return deep_bounded_append(kg, state, DeepBoundedSourceKind::VOLUME, record);
 }
 
 #  if __DEEP_BOUNDED_POLICY__ == 3

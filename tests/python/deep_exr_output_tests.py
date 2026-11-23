@@ -230,6 +230,31 @@ class DeepExrOutputTests(unittest.TestCase):
         file_output.format.file_format = "DEEP_EXR"
         self.assertEqual(file_output.format.exr_codec, "ZIPS")
 
+    def test_deep_save_as_preflight_keeps_same_frame_available(self):
+        self.file_output.mute = True
+        scene_format = self.scene.render.image_settings
+        scene_format.file_format = "DEEP_EXR"
+        scene_format.color_mode = "RGBA"
+        scene_format.color_depth = "32"
+        self.assertEqual(bpy.ops.render.render(), {"FINISHED"})
+        image = bpy.data.images["Render Result"]
+
+        rejected = self.output_root / "rejected.exr"
+        scene_format.color_depth = "16"
+        with self.assertRaisesRegex(RuntimeError, "Frozen Deep consumer parameters changed"):
+            image.save_render(str(rejected), scene=self.scene)
+        self.assertFalse(rejected.exists())
+
+        scene_format.color_depth = "32"
+        retried = self.output_root / "retried.exr"
+        image.save_render(str(retried), scene=self.scene)
+        image_input = oiio.ImageInput.open(str(retried))
+        self.assertIsNotNone(image_input)
+        try:
+            self.assertTrue(image_input.spec().deep)
+        finally:
+            image_input.close()
+
     def test_existing_project_deep_node_ignores_disabled_legacy_toggle(self):
         self.scene.cycles["use_deep_output"] = False
         blend_path = self.output_root / "existing_project.blend"

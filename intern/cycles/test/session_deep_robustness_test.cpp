@@ -11,6 +11,7 @@
 #include "integrator/deep_bounded_layout.h"
 #include "session/buffers.h"
 #include "testing/testing.h"
+#include "util/half.h"
 #include "util/profiling.h"
 #include "util/stats.h"
 #include <array>
@@ -387,6 +388,58 @@ TEST(DeepRobustness, packed_empty_samples_preserve_original_simple_index_and_dep
   std::memcpy(green, data[2], sizeof(green));
   EXPECT_FLOAT_EQ(green[0], -0.5f);
   EXPECT_FLOAT_EQ(green[1], 0.0f);
+}
+
+TEST(DeepRobustness, packed_physical_half_handles_all_32_sample_bits)
+{
+  constexpr uint32_t count = 32;
+  for (const bool all_nonzero : {false, true}) {
+    DeepFrameProduction production(robust_frame(), {0, 0, 1, 1}, 4 << 20, ids,
+                                   false, {}, DeepProductionRoute::Bounded);
+    auto config = consumer();
+    config.config.precision = DeepCanonicalPrecision::Half;
+    ASSERT_TRUE(production.configure_consumers({&config, 1}));
+    ASSERT_TRUE(production.enable_cpu_processing());
+    const auto &budget = production.memory_budget();
+    DeepBoundedHostTile tile(budget);
+    tile.window = {0, 0, 1, 1};
+    auto payload = std::allocate_shared<DeepBoundedHostPayload>(
+        DeepBudgetAllocator<DeepBoundedHostPayload>(budget), budget);
+    payload->count = count;
+    payload->half = true;
+    payload->physical_rgb = true;
+    payload->offsets.assign({0, count});
+    std::array<float, 2 * count> depths;
+    std::array<uint16_t, 4 * count> rgba = {};
+    for (uint32_t i = 0; i < count; ++i) {
+      depths[i] = float(i + 1);
+      depths[count + i] = float(i + 2);
+      rgba[4 * i] = float_to_half(all_nonzero || i == count - 1 ? -0.5f : -1.0e-10f);
+    }
+    payload->planes.resize(sizeof(depths) + sizeof(rgba));
+    std::memcpy(payload->planes.data(), depths.data(), sizeof(depths));
+    std::memcpy(payload->planes.data() + sizeof(depths), rgba.data(), sizeof(rgba));
+    tile.consumers.push_back(payload);
+    ASSERT_TRUE(production.publish_bounded_tile(std::move(tile)));
+    ASSERT_TRUE(production.finish_inputs());
+    DeepConsumerToken token;
+    ASSERT_TRUE(production.consumer_token(config.source_key, config.config, config.compression, token));
+    DeepEncodedPixelLease pixel;
+    ASSERT_TRUE(production.encoded_pixel(token, 0, pixel));
+    ASSERT_TRUE(pixel.prepare_packed_color());
+    const uint32_t mask = pixel.nonzero_mask(true);
+    EXPECT_EQ(mask, all_nonzero ? UINT32_MAX : (1u << 31));
+    EXPECT_EQ(pixel.nonzero_mask(false), 0u);
+    unsigned char data[6][4 * count] = {};
+    unsigned char *channels[6] = {data[0], data[1], data[2], data[3], data[4], data[5]};
+    pixel.pack_channels_masked(channels, true, mask);
+    const size_t last = all_nonzero ? count - 1 : 0;
+    float z, z_back;
+    std::memcpy(&z, data[4] + last * sizeof(z), sizeof(z));
+    std::memcpy(&z_back, data[5] + last * sizeof(z_back), sizeof(z_back));
+    EXPECT_FLOAT_EQ(z, 32.0f);
+    EXPECT_FLOAT_EQ(z_back, 33.0f);
+  }
 }
 
 TEST(DeepRobustness, deferred_standalone_lease_keeps_final_beauty_after_production)
