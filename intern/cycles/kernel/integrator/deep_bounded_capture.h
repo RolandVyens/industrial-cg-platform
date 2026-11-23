@@ -242,6 +242,17 @@ ccl_device_forceinline bool deep_bounded_append(KernelGlobals kg,
     return false;
   }
   uint32_t count = header & DEEP_BOUNDED_COUNT_MASK;
+  if (kind == DeepBoundedSourceKind::VOLUME && record.z_back > record.z && count != 0) {
+    const uint64_t previous = root + uint64_t(count - 1) * stride;
+    const float previous_end = deep_bounded_ptr<const float>(binding.raw.z_back)[previous];
+    /* Camera volume spans are successive even when the continuation ray starts
+     * slightly inside the preceding surface or volume boundary after rounding. */
+    if (previous_end > record.z && previous_end <= record.z_back &&
+        previous_end != DEEP_BOUNDED_WORLD_TERMINAL)
+    {
+      record.z = previous_end;
+    }
+  }
   if (deep_bounded_terminal(record.object, record.shader, record.z, record.z_back)) {
     const uint64_t existing = deep_bounded_terminal_index(binding.raw, root, stride, count);
     if (existing != UINT64_MAX) {
