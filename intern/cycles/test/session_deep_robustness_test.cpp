@@ -408,7 +408,9 @@ TEST(DeepRobustness, packed_physical_half_handles_all_32_sample_bits)
     payload->count = count;
     payload->half = true;
     payload->physical_rgb = true;
-    payload->offsets.assign({0, count});
+    payload->offsets.resize(2);
+    payload->offsets[0] = 0;
+    payload->offsets[1] = count;
     std::array<float, 2 * count> depths;
     std::array<uint16_t, 4 * count> rgba = {};
     for (uint32_t i = 0; i < count; ++i) {
