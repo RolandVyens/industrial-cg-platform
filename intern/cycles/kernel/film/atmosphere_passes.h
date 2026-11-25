@@ -59,6 +59,11 @@ ccl_device_inline void film_write_atmosphere_radiance(
   film_write_adaptive_buffer(kg, sample, contribution, buffer);
   if (!(path_flag & PATH_RAY_SHADOW_CATCHER_HIT)) {
     film_write_lightgroup_pass(buffer, kernel_data.film.pass_lightgroup, lightgroup, contribution);
+    /* Atmosphere is direct single scattering from the selected light. */
+    film_write_lightgroup_split_pass(
+        kg, buffer, kernel_data.film.pass_lightgroup_volume, lightgroup, contribution);
+    film_write_lightgroup_split_pass(
+        kg, buffer, kernel_data.film.pass_lightgroup_volume_direct, lightgroup, contribution);
   }
 }
 
@@ -67,8 +72,12 @@ ccl_device_inline void film_write_atmosphere_accumulator_scatter(
     ConstIntegratorState state,
     const float3 scatter_rgb,
     const int lightgroup,
-    ccl_global float *ccl_restrict render_buffer)
+    ccl_global float *ccl_restrict render_buffer,
+    const float deep_anchor)
 {
+#if __DEEP_BOUNDED_POLICY__ != 3
+  (void)deep_anchor;
+#endif
 #ifdef __PASSES__
   if (is_zero(scatter_rgb)) {
     return;
@@ -78,6 +87,12 @@ ccl_device_inline void film_write_atmosphere_accumulator_scatter(
   Spectrum contribution = INTEGRATOR_STATE(state, path, throughput) *
                           rgb_to_spectrum(scatter_rgb);
   film_clamp_light(kg, &contribution, 0);
+#  if __DEEP_BOUNDED_POLICY__ == 3
+  if (deep_anchor > 0.0f && deep_bounded_active(kg)) {
+    deep_bounded_write_atmosphere_rgb(
+        kg, INTEGRATOR_STATE(state, path, deep_bounded_slot_kind), deep_anchor, contribution);
+  }
+#  endif
   film_write_atmosphere_radiance(kg,
                                 buffer,
                                 contribution,
@@ -109,6 +124,14 @@ ccl_device_inline void film_write_atmosphere_shadow_scatter(
   ccl_global float *buffer = film_pass_pixel_render_buffer_shadow(kg, state, render_buffer);
   Spectrum contribution = INTEGRATOR_STATE(state, shadow_path, throughput);
   film_clamp_light(kg, &contribution, 0);
+#  if __DEEP_BOUNDED_POLICY__ == 3
+  if (deep_bounded_active(kg)) {
+    deep_bounded_write_atmosphere_rgb(kg,
+                                      INTEGRATOR_STATE(state, shadow_path, deep_bounded_slot_kind),
+                                      INTEGRATOR_STATE(state, shadow_path, deep_bounded_anchor_z),
+                                      contribution);
+  }
+#  endif
   film_write_atmosphere_radiance(kg,
                                 buffer,
                                 contribution,

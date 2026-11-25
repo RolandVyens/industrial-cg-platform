@@ -22,7 +22,8 @@ ccl_device_inline void atmosphere_volume_enqueue_visibility(
     const float3 P,
     const float ray_time,
     const float3 scatter_rgb,
-    const bool is_constant_light_shader)
+    const bool is_constant_light_shader,
+    const float deep_anchor)
 {
   if (is_zero(scatter_rgb)) {
     return;
@@ -31,13 +32,13 @@ ccl_device_inline void atmosphere_volume_enqueue_visibility(
   Ray shadow_ray ccl_optional_struct_init;
   if (!atmosphere_volume_light_sample_shadow_ray(ls, P, ray_time, &shadow_ray)) {
     if (is_constant_light_shader) {
-      film_write_atmosphere_accumulator_scatter(kg, state, scatter_rgb, ls->group, render_buffer);
+      film_write_atmosphere_accumulator_scatter(kg, state, scatter_rgb, ls->group, render_buffer, deep_anchor);
     }
     return;
   }
 
   if (is_constant_light_shader && (ls->shader & SHADER_CAST_SHADOW) == 0) {
-    film_write_atmosphere_accumulator_scatter(kg, state, scatter_rgb, ls->group, render_buffer);
+    film_write_atmosphere_accumulator_scatter(kg, state, scatter_rgb, ls->group, render_buffer, deep_anchor);
     return;
   }
 
@@ -49,6 +50,11 @@ ccl_device_inline void atmosphere_volume_enqueue_visibility(
   }
   IntegratorShadowState shadow_state = integrator_shadow_path_init(
       kg, state, next_kernel, false, true);
+#if __DEEP_BOUNDED_POLICY__ == 3
+  if (deep_bounded_active(kg)) {
+    INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, deep_bounded_anchor_z) = deep_anchor;
+  }
+#endif
   integrator_state_write_shadow_ray(shadow_state, &shadow_ray);
   integrator_state_write_shadow_ray_self(shadow_state, &shadow_ray);
 
