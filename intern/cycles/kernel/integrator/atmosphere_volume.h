@@ -225,6 +225,38 @@ ccl_device_noinline float3 atmosphere_volume_process_procedural_camera_segment(
       kg, state, render_buffer, medium, &integral, optical_depth, segment_length);
 }
 
+#if __DEEP_BOUNDED_POLICY__ > 0
+ccl_device_noinline void atmosphere_deep_capture_before_absorption(KernelGlobals kg,
+                                                                  IntegratorState state,
+                                                                  const float length)
+{
+  AtmosphereCameraMedium medium;
+  if (!(length > 0.0f) || !deep_bounded_camera_chain(kg, state) ||
+      !atmosphere_volume_camera_segment_enabled(kg, state) ||
+      !atmosphere_volume_camera_medium(kg, &medium))
+  {
+    return;
+  }
+  float3 fog_fraction = one_float3();
+  if (medium.camera_visibility < 1.0f) {
+    const AtmosphereCameraMix mix = atmosphere_volume_camera_mix(
+        INTEGRATOR_STATE(state, path, atmosphere_optical_depth), medium.camera_visibility);
+    fog_fraction = mix.fog / mix.incoming;
+  }
+  if (kernel_data.atmosphere_volume.density_program_shader == SHADER_NONE) {
+    atmosphere_deep_capture_segment(kg, state, length, medium.extinction, fog_fraction, nullptr);
+    return;
+  }
+  const float3 direction = INTEGRATOR_STATE(state, ray, D);
+  const float3 start = INTEGRATOR_STATE(state, ray, P) +
+                       direction * INTEGRATOR_STATE(state, ray, tmin);
+  AtmosphereCameraDensityIntegral integral;
+  atmosphere_volume_prepare_camera_density(
+      kg, state, start, direction, INTEGRATOR_STATE(state, ray, time), length, &integral);
+  atmosphere_deep_capture_segment(kg, state, length, medium.extinction, fog_fraction, &integral);
+}
+#endif
+
 ccl_device_inline float3 atmosphere_volume_process_camera_segment(
     KernelGlobals kg,
     IntegratorState state,

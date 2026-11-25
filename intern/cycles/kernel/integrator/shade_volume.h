@@ -2796,6 +2796,14 @@ ccl_device bool volume_integrate_null_scattering(KernelGlobals kg,
 
   volume_direct_scatter_mis(ray, vstate, equiangular_coeffs, result);
 #  if __DEEP_BOUNDED_POLICY__ > 0
+  /* A null event can absorb the entire camera weight. Its endpoint then has
+   * no throughput left to capture the Fog in front of the native event. */
+  if (vstate.bounded.reason == BOUNDED_VOLUME_ZERO_EVENT && !result.indirect_scatter &&
+      INTEGRATOR_STATE(state, path, continuation_probability) > 0.0f &&
+      !(INTEGRATOR_STATE(state, path, flag) & PATH_RAY_TERMINATE_IN_NEXT_VOLUME))
+  {
+    atmosphere_deep_capture_before_absorption(kg, state, vstate.bounded.event_t - ray->tmin);
+  }
   [[maybe_unused]] const bool bounded_permit = !(sd->flag & SD_CACHE_MISS) &&
       deep_bounded_commit_volume(kg,
                                  state,
