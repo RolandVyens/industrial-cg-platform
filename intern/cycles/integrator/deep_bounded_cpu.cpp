@@ -33,6 +33,7 @@ inline uint32_t atomicOr(uint32_t *p, const uint32_t v)
 // clang-format off
 #include "kernel/integrator/deep_bounded_records.h"
 #include "kernel/integrator/deep_bounded_numeric.h"
+#include "integrator/deep_bounded_encoding.h"
 // clang-format on
 #undef __noinline__
 #undef __forceinline__
@@ -557,7 +558,9 @@ template<bool Physical> class CPUStorage final : public DeepBoundedCPUStorage {
         store(payload->planes, j * 4, v.z);
         store(payload->planes, (payload->count + j) * 4, v.z_back);
         const float a = encode_value(
-            *payload, rgba_offset + (j * components + (components == 4 ? 3 : 0)) * width, v.alpha);
+            *payload,
+            rgba_offset + (j * components + (components == 4 ? 3 : 0)) * width,
+            deep_bounded_encoded_alpha(v, payload->physical_rgb));
         if constexpr (Physical) {
           if (payload->physical_rgb) {
             const float inverse = 1.0f / fmaxf(1.0f - prefix, 0x1p-23f);
