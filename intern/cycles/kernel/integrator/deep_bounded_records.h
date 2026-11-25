@@ -599,15 +599,12 @@ template<bool Physical, bool TrackDepth> struct DeepBoundedGroup {
         }
       }
     }
-    /* Under K32 pressure, an Atmosphere scatter point or a native absorption
-     * point can begin a group that also contains a continuous extinction interval.
-     * Keep the mixed group continuous so it cannot move all the following
-     * interval's extinction before an inserted object. */
+    /* Under K32 pressure, the first record can be a zero-opacity Atmosphere
+     * scatter point at the front of an extinction interval. Folding the interval
+     * into an opaque point moves all its extinction before an inserted object. */
     if constexpr (Physical) {
       if (mature && !ordinary_group && record.z_back == record.z &&
-          candidate.z_back > candidate.z &&
-          (deep_bounded_atmosphere_source(record) ||
-           (candidate.object == DEEP_BOUNDED_NONSURFACE && deep_bounded_volume_point(record))) &&
+          deep_bounded_atmosphere_source(record) && candidate.z_back > candidate.z &&
           (candidate.object & ~DEEP_BOUNDED_ELIGIBLE) == DEEP_BOUNDED_NONSURFACE)
       {
         record.z_back = candidate.z_back;
