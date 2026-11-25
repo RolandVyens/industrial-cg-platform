@@ -787,6 +787,25 @@ TEST(DeepBoundedMerge, RGBOrderedQueryKeepsCoincidentKindsAndFarDistanceTies)
   }
 }
 
+TEST(DeepBoundedMerge, AtmospherePressureKeepsExtinctionContinuous)
+{
+  DeepBoundedRecord<true> input[2] = {};
+  static_cast<DeepBoundedRecord<false> &>(input[0]) = volume(2.0f, 0.0f);
+  input[0].shader = DEEP_BOUNDED_ATMOSPHERE_SHADER;
+  input[0].rgb[0] = 1.0f;
+  static_cast<DeepBoundedRecord<false> &>(input[1]) = volume(2.0f, 0.75f);
+  input[1].z_back = 6.0f;
+  input[1].object = DEEP_BOUNDED_NONSURFACE;
+  MergeOutput<true> output;
+  const DeepBoundedMergePolicy policy{0, 0, 0, 0, 0.001f};
+  ASSERT_EQ(deep_bounded_reduce_mature(input, 2u, output.planes(), 0, 1, 1, policy), 1u);
+  const auto merged = deep_bounded_load<true>(output.planes(), 0);
+  EXPECT_FLOAT_EQ(merged.z, 2.0f);
+  EXPECT_FLOAT_EQ(merged.z_back, 6.0f);
+  EXPECT_FLOAT_EQ(merged.alpha, 0.75f);
+  EXPECT_FLOAT_EQ(merged.rgb[0], 1.0f);
+}
+
 }  // namespace
 
 namespace {

@@ -599,6 +599,20 @@ template<bool Physical, bool TrackDepth> struct DeepBoundedGroup {
         }
       }
     }
+    /* Under K32 pressure, the first record can be a zero-opacity Atmosphere
+     * scatter point at the front of an extinction interval. Folding the interval
+     * into an opaque point moves all its extinction before an inserted object. */
+    if constexpr (Physical) {
+      if (mature && !ordinary_group && record.z_back == record.z &&
+          deep_bounded_atmosphere_source(record) && candidate.z_back > candidate.z &&
+          (candidate.object & ~DEEP_BOUNDED_ELIGIBLE) == DEEP_BOUNDED_NONSURFACE)
+      {
+        record.z_back = candidate.z_back;
+        record.object = candidate.object;
+        record.shader = candidate.shader;
+        record.normal = candidate.normal;
+      }
+    }
     if (record.z_back > record.z) {
       record.z_back = fmaxf(record.z_back, candidate.z_back);
     }
