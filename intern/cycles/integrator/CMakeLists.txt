@@ -79,6 +79,7 @@ set(SRC_HEADERS
   path_trace_work_gpu.h
   render_scheduler.h
   shader_eval.h
+  shadow_path_capacity.h
   work_balancer.h
   work_tile_scheduler.h
 )

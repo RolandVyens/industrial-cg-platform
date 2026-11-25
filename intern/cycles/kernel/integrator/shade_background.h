@@ -8,6 +8,7 @@
 #include "kernel/film/denoising_passes.h"
 #include "kernel/film/light_passes.h"
 
+#include "kernel/integrator/atmosphere_volume.h"
 #include "kernel/integrator/guiding.h"
 #include "kernel/integrator/intersect_closest.h"
 #include "kernel/integrator/state_flow.h"
@@ -90,6 +91,14 @@ ccl_device Spectrum integrator_eval_background_shader(KernelGlobals kg,
   return surface_shader_background(emission_sd);
 }
 
+ccl_device_inline float atmosphere_volume_background_segment_length(KernelGlobals kg,
+                                                                    ConstIntegratorState state)
+{
+  const float length = atmosphere_volume_camera_segment_length(
+      state, INTEGRATOR_STATE(state, ray, tmax));
+  return (length > 0.0f && isfinite_safe(length)) ? length : kernel_data.cam.cliplength;
+}
+
 ccl_device_inline ShaderEvalResult integrate_background(
     KernelGlobals kg, IntegratorState state, ccl_global float *ccl_restrict render_buffer)
 {
@@ -155,6 +164,12 @@ ccl_device_inline ShaderEvalResult integrate_background(
     L *= mis_weight;
   }
 
+  atmosphere_volume_process_camera_segment(
+      kg, state, render_buffer, atmosphere_volume_background_segment_length(kg, state));
+  if (is_transparent_background_ray) {
+    transparent = average(INTEGRATOR_STATE(state, path, throughput));
+  }
+
   /* Write to render buffer. */
   film_write_background(kg, state, L, transparent, is_transparent_background_ray, render_buffer);
   film_write_data_passes_background(kg, state, path_flag, render_buffer);
@@ -176,6 +191,8 @@ integrate_sun_lights(KernelGlobals kg,
   const float3 ray_D = INTEGRATOR_STATE(state, ray, D);
   const float ray_time = INTEGRATOR_STATE(state, ray, time);
   const int lamp_offset = integrator_shade_background_cache_miss_get_resume_offset(state);
+  bool have_atmosphere_transmittance = false;
+  Spectrum atmosphere_transmittance = one_spectrum();
 
   for (int lamp = lamp_offset; lamp < kernel_data.integrator.num_lights; lamp++) {
     const ccl_global KernelLight *klight = &kernel_data_fetch(lights, lamp);
@@ -257,7 +274,13 @@ integrate_sun_lights(KernelGlobals kg,
     }
 #endif
     /* Write to render buffer. */
-    guiding_record_background(kg, state, eval, mis_weight);
+    if (!have_atmosphere_transmittance) {
+      atmosphere_transmittance = rgb_to_spectrum(atmosphere_volume_camera_transmittance(
+          kg, state, atmosphere_volume_background_segment_length(kg, state)));
+      have_atmosphere_transmittance = true;
+    }
+    const Spectrum attenuated_eval = eval * atmosphere_transmittance;
+    guiding_record_background(kg, state, attenuated_eval, mis_weight);
 #if __DEEP_BOUNDED_POLICY__ >= 2
     if (deep_bounded_camera_chain(kg, state) && mis_weight != 0.0f &&
         (deep_bounded_world(kg, state) ||
@@ -269,7 +292,7 @@ integrate_sun_lights(KernelGlobals kg,
 #endif
     film_write_surface_emission(kg,
                                 state,
-                                eval,
+                                attenuated_eval,
                                 mis_weight,
                                 render_buffer,
                                 object_lightgroup(kg, klight->object_id),

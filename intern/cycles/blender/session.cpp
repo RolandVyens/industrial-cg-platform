@@ -742,7 +742,17 @@ void BlenderSession::render(blender::Depsgraph &b_depsgraph_)
                     height,
                     session_params.denoise_device);
 
-
+    const Background &world = *scene->background;
+    if (need_deep_output && world.get_atmosphere_enabled() &&
+        world.get_atmosphere_camera_visibility() > 0.0f &&
+        (world.get_atmosphere_density() > 0.0f || world.get_atmosphere_attenuation() > 0.0f ||
+         world.get_atmosphere_density_program()))
+    {
+      session->progress.set_error(
+          "Atmosphere Volume requires flat output. Deep EXR cannot capture its scattering and "
+          "transmittance in this build.");
+      break;
+    }
 
     /* At the moment we only free if we are not doing multi-view
      * (or if we are rendering the last view). See #58142/D4239 for discussion.

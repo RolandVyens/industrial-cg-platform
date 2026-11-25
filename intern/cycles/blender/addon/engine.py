@@ -314,6 +314,7 @@ def list_render_passes(scene, srl):
     if crl.use_pass_volume_scatter:        yield (n_("Volume Scatter"),        "RGB",  'COLOR')
     if crl.use_pass_volume_transmit:       yield (n_("Volume Transmit"),       "RGB",  'COLOR')
     if crl.use_pass_volume_majorant:       yield (n_("Volume Majorant"),       "Z",    'VALUE')
+    if crl.use_pass_atmosphere:            yield (n_("Atmosphere"),            "RGBA", 'COLOR')
     if srl.use_pass_emit:                  yield (n_("Emission"),              "RGB",  'COLOR')
     if srl.use_pass_environment:           yield (n_("Environment"),           "RGB",  'COLOR')
     if srl.use_pass_ambient_occlusion:     yield (n_("Ambient Occlusion"),     "RGB",  'COLOR')

@@ -142,7 +142,11 @@ ccl_device_forceinline void integrator_path_cache_miss_sorted(IntegratorState st
 }
 
 ccl_device_forceinline IntegratorShadowState integrator_shadow_path_init(
-    KernelGlobals kg, IntegratorState state, const DeviceKernel next_kernel, const bool is_ao)
+    KernelGlobals kg,
+    IntegratorState state,
+    const DeviceKernel next_kernel,
+    const bool is_ao,
+    const bool /*is_atmosphere*/ = false)
 {
   IntegratorShadowState shadow_state = atomic_fetch_and_add_uint32(
       &kernel_integrator_state.next_shadow_path_index[0], 1);
@@ -322,9 +326,13 @@ ccl_device_forceinline IntegratorShadowState
 integrator_shadow_path_init(ccl_attr_maybe_unused KernelGlobals kg,
                             IntegratorState state,
                             const DeviceKernel next_kernel,
-                            const bool is_ao)
+                           const bool is_ao,
+                           const bool is_atmosphere = false)
 {
   IntegratorShadowState shadow_state = (is_ao) ? &state->ao : &state->shadow;
+  if (is_atmosphere) {
+    shadow_state = &state->atmosphere_shadow;
+  }
   INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, queued_kernel) = next_kernel;
   INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, deep_surface_sample_idx) = 0xffffffffu;
   INTEGRATOR_STATE_WRITE(shadow_state, shadow_path, deep_volume_radiance_idx) = 0xffffffffu;

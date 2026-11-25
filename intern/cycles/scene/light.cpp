@@ -4,6 +4,7 @@
 
 #include "device/device.h"
 
+#include "scene/atmosphere_light_bounds.h"
 #include "scene/background.h"
 #include "scene/film.h"
 #include "scene/integrator.h"
@@ -16,6 +17,7 @@
 #include "scene/shader_graph.h"
 #include "scene/shader_nodes.h"
 #include "scene/stats.h"
+#include "scene/tables.h"
 
 #include "integrator/shader_eval.h"
 
@@ -179,10 +181,13 @@ void SpotLight::copy_to_kernel(KernelLight *klight, const Scene *scene, const Ob
   const float spot_smooth = 1.0f / ((1.0f - cos_half_spot_angle) * smooth);
   const float tan_half_spot_angle = tanf(angle * 0.5f);
 
-  const float3 dir = -transform_get_column(&object->get_tfm(), 2);
+  const Transform &tfm = object->get_tfm();
+  const float3 axis_u = transform_get_column(&tfm, 0);
+  const float3 axis_v = transform_get_column(&tfm, 1);
+  const float3 dir = -transform_get_column(&tfm, 2);
   const float len_w_sq = len_squared(dir);
-  const float len_u_sq = len_squared(transform_get_column(&object->get_tfm(), 0));
-  const float len_v_sq = len_squared(transform_get_column(&object->get_tfm(), 1));
+  const float len_u_sq = len_squared(axis_u);
+  const float len_v_sq = len_squared(axis_v);
   const float tan_sq = sqr(tan_half_spot_angle);
 
   klight->spot.dir = safe_normalize(dir);
@@ -192,6 +197,17 @@ void SpotLight::copy_to_kernel(KernelLight *klight, const Scene *scene, const Ob
   /* Choose the angle which spans a larger cone. */
   klight->spot.cos_half_larger_spread = inversesqrtf(1.0f + tan_sq * fmaxf(len_u_sq, len_v_sq) /
                                                                 len_w_sq);
+  klight->spot.atmosphere_disk_cone_cos = (!is_sphere && radius > 0.0f) ?
+                                            atmosphere_spot_disk_cone_cos(
+                                                axis_u, axis_v, dir, cos_half_spot_angle) :
+                                            0.0f;
+  const float3 u_normal = safe_normalize(axis_u);
+  const float3 v_normal = safe_normalize(axis_v);
+  const float3 w_normal = klight->spot.dir;
+  klight->spot.atmosphere_has_shear = radius > 0.0f &&
+                                     (fabsf(dot(u_normal, v_normal)) > 1e-5f ||
+                                      fabsf(dot(u_normal, w_normal)) > 1e-5f ||
+                                      fabsf(dot(v_normal, w_normal)) > 1e-5f);
   /* radius / sin(half_angle_small) */
   klight->spot.ray_segment_dp = radius *
                                 sqrtf(1.0f + len_w_sq / (tan_sq * fminf(len_u_sq, len_v_sq)));
@@ -499,6 +515,7 @@ LightManager::LightManager()
   need_update_background = true;
   last_background_enabled = false;
   last_background_resolution = 0;
+  atmosphere_bounds_offset = TABLE_OFFSET_INVALID;
 }
 
 bool LightManager::has_background_light(Scene *scene)
@@ -1436,6 +1453,14 @@ void LightManager::device_update_lights(DeviceScene *dscene, Scene *scene)
   /* Create KernelLight for every portal and enabled light in the scene. */
   count_lights(kintegrator, scene);
   KernelLight *klights = dscene->lights.alloc(kintegrator->num_lights + kintegrator->num_portals);
+  const int total_lights = kintegrator->num_lights;
+  const bool prepare_bounds = atmosphere_bounds_enabled && total_lights >= 32 &&
+                              total_lights < (1 << 22);
+  vector<AtmosphereLightBounds> bounds;
+  if (prepare_bounds) {
+    bounds.reserve(total_lights);
+  }
+  int bounded_lights = 0;
 
   int light_index = 0;
   int portal_index = kintegrator->num_lights;
@@ -1452,6 +1477,10 @@ void LightManager::device_update_lights(DeviceScene *dscene, Scene *scene)
     }
     else if (light->is_enabled) {
       light->copy_to_kernel(klights + light_index, scene, object);
+      if (prepare_bounds) {
+        bounds.push_back(atmosphere_light_bounds(klights[light_index], object->get_tfm()));
+        bounded_lights += bounds.back().axis != 0;
+      }
       if (light_uses_shadow_color(light)) {
         kintegrator->light_flags |= KERNEL_INTEGRATOR_SHADOW_COLOR;
       }
@@ -1461,6 +1490,47 @@ void LightManager::device_update_lights(DeviceScene *dscene, Scene *scene)
 
   LOG_INFO << "Number of lights sent to the device: " << kintegrator->num_lights;
 
+  if (total_lights > 0) {
+    klights[0].atmosphere_bounds_offset = 0;
+  }
+  if (bounded_lights >= max(32, total_lights / 2)) {
+    vector<float> nodes;
+    int prunable_lights = 0;
+    atmosphere_build_light_bounds(nodes, bounds, 0, total_lights, prunable_lights);
+    bool remapped = false;
+    if (prunable_lights < max(32, total_lights / 2)) {
+      /* Keep the native lamp order when it already gives usable bounds. In a mixed light list
+       * group the same signed axes without changing native lamp IDs or their sampling seeds. */
+      vector<AtmosphereLightBounds> grouped;
+      vector<float> lamp_indices;
+      grouped.reserve(total_lights);
+      lamp_indices.reserve(total_lights);
+      for (int axis = -3; axis <= 3; axis++) {
+        for (int lamp = 0; lamp < total_lights; lamp++) {
+          if (bounds[lamp].axis == axis) {
+            grouped.push_back(bounds[lamp]);
+            lamp_indices.push_back(float(lamp));
+          }
+        }
+      }
+      nodes.clear();
+      prunable_lights = 0;
+      atmosphere_build_light_bounds(nodes, grouped, 0, total_lights, prunable_lights);
+      nodes.insert(nodes.end(), lamp_indices.begin(), lamp_indices.end());
+      remapped = true;
+    }
+    if (prunable_lights >= max(32, total_lights / 2)) {
+      atmosphere_bounds_offset = scene->lookup_tables->add_table(dscene, nodes);
+      if (atmosphere_bounds_offset <= size_t(INT_MAX) - nodes.size() - 1) {
+        const int table = int(atmosphere_bounds_offset) + 1;
+        klights[0].atmosphere_bounds_offset = remapped ? -table : table;
+        LOG_INFO << "Atmosphere light bounds: " << prunable_lights << " prunable lights";
+      }
+      else {
+        scene->lookup_tables->remove_table(&atmosphere_bounds_offset);
+      }
+    }
+  }
   dscene->lights.copy_to_device();
 }
 
@@ -1469,6 +1539,11 @@ void LightManager::device_update(Device *device,
                                  Scene *scene,
                                  Progress &progress)
 {
+  const bool use_atmosphere_bounds = dscene->data.atmosphere_volume.enabled;
+  if (use_atmosphere_bounds != atmosphere_bounds_enabled) {
+    update_flags |= LIGHT_MODIFIED;
+    atmosphere_bounds_enabled = use_atmosphere_bounds;
+  }
   if (!need_update()) {
     return;
   }
@@ -1482,7 +1557,7 @@ void LightManager::device_update(Device *device,
   /* Detect which lights are enabled, also determines if we need to update the background. */
   test_enabled_lights(scene);
 
-  device_free(device, dscene, need_update_background);
+  device_free(device, dscene, scene, need_update_background);
 
   device_update_lights(dscene, scene);
   if (progress.get_cancel()) {
@@ -1517,8 +1592,10 @@ void LightManager::device_update(Device *device,
 
 void LightManager::device_free(Device * /*unused*/,
                                DeviceScene *dscene,
+                               Scene *scene,
                                const bool free_background)
 {
+  scene->lookup_tables->remove_table(&atmosphere_bounds_offset);
   dscene->light_tree_nodes.free();
   dscene->light_tree_emitters.free();
   dscene->light_to_tree.free();

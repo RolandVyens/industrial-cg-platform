@@ -67,6 +67,7 @@ const NodeEnum *Pass::get_type_enum()
     pass_type_enum.insert("volume_indirect", PASS_VOLUME_INDIRECT);
     pass_type_enum.insert("volume_scatter", PASS_VOLUME_SCATTER);
     pass_type_enum.insert("volume_transmit", PASS_VOLUME_TRANSMIT);
+    pass_type_enum.insert("atmosphere", PASS_ATMOSPHERE);
 
     /* Data passes. */
     pass_type_enum.insert("depth", PASS_DEPTH);
@@ -97,6 +98,7 @@ const NodeEnum *Pass::get_type_enum()
     pass_type_enum.insert("denoising_previous", PASS_DENOISING_PREVIOUS);
     pass_type_enum.insert("volume_majorant", PASS_VOLUME_MAJORANT);
     pass_type_enum.insert("volume_majorant_sample_count", PASS_VOLUME_MAJORANT_SAMPLE_COUNT);
+    pass_type_enum.insert("atmosphere_sample_count", PASS_ATMOSPHERE_SAMPLE_COUNT);
     pass_type_enum.insert("render_time", PASS_RENDER_TIME);
 
     pass_type_enum.insert("shadow_catcher", PASS_SHADOW_CATCHER);
@@ -287,6 +289,11 @@ PassInfo Pass::get_info(const PassType type,
       pass_info.num_components = 3;
       pass_info.use_exposure = true;
       break;
+    case PASS_ATMOSPHERE:
+      pass_info.num_components = 4;
+      pass_info.use_exposure = true;
+      pass_info.divide_type = PASS_ATMOSPHERE_SAMPLE_COUNT;
+      break;
     case PASS_VOLUME_SCATTER:
     case PASS_VOLUME_TRANSMIT:
       /* Noisy buffer needs higher precision for accumulating the contribution, denoised buffer is
@@ -302,6 +309,10 @@ PassInfo Pass::get_info(const PassType type,
       pass_info.divide_type = PASS_VOLUME_MAJORANT_SAMPLE_COUNT;
       break;
     case PASS_VOLUME_MAJORANT_SAMPLE_COUNT:
+      pass_info.num_components = 1;
+      pass_info.use_filter = false;
+      break;
+    case PASS_ATMOSPHERE_SAMPLE_COUNT:
       pass_info.num_components = 1;
       pass_info.use_filter = false;
       break;

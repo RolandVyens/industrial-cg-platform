@@ -30,6 +30,17 @@ class Background : public Node {
 
   NODE_SOCKET_API(ustring, lightgroup)
 
+  NODE_SOCKET_API(bool, atmosphere_enabled)
+  NODE_SOCKET_API(float3, atmosphere_color)
+  NODE_SOCKET_API(float, atmosphere_density)
+  NODE_SOCKET_API(float3, atmosphere_attenuation_color)
+  NODE_SOCKET_API(float, atmosphere_attenuation)
+  NODE_SOCKET_API(float, atmosphere_anisotropy)
+  NODE_SOCKET_API(int, atmosphere_samples_per_light)
+  NODE_SOCKET_API(float, atmosphere_camera_visibility)
+  NODE_SOCKET_API(Shader *, atmosphere_density_program)
+  NODE_SOCKET_API(Shader *, atmosphere_color_program)
+
   Background();
   ~Background() override;
 

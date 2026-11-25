@@ -215,7 +215,10 @@ class LightManager {
   void remove_ies(const int slot);
 
   void device_update(Device *device, DeviceScene *dscene, Scene *scene, Progress &progress);
-  void device_free(Device *device, DeviceScene *dscene, const bool free_background = true);
+  void device_free(Device *device,
+                   DeviceScene *dscene,
+                   Scene *scene,
+                   const bool free_background = true);
 
   void tag_update(Scene *scene, const uint32_t flag);
 
@@ -258,6 +261,8 @@ class LightManager {
   int last_background_resolution;
 
   uint32_t update_flags;
+  size_t atmosphere_bounds_offset;
+  bool atmosphere_bounds_enabled = false;
 };
 
 CCL_NAMESPACE_END

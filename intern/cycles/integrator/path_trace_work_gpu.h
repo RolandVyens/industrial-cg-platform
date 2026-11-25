@@ -163,8 +163,6 @@ class PathTraceWorkGPU : public PathTraceWork {
 
   /* Kernel properties. */
   bool kernel_uses_sorting(DeviceKernel kernel);
-  bool kernel_creates_shadow_paths(DeviceKernel kernel);
-  bool kernel_creates_ao_paths(DeviceKernel kernel);
   static bool kernel_is_shadow_path(DeviceKernel kernel);
   int kernel_max_active_main_path_index(DeviceKernel kernel);
 

@@ -99,6 +99,7 @@ struct IntegratorStateCPU {
 
   IntegratorShadowStateCPU shadow;
   IntegratorShadowStateCPU ao;
+  IntegratorShadowStateCPU atmosphere_shadow;
 };
 
 /* Path Queue

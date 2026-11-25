@@ -10,6 +10,7 @@
 #include "kernel/film/light_passes.h"
 #include "kernel/integrator/deep_optical_capture.h"
 
+#include "kernel/integrator/atmosphere_volume.h"
 #include "kernel/integrator/guiding.h"
 #include "kernel/integrator/intersect_closest.h"
 #include "kernel/integrator/path_state.h"
@@ -4294,7 +4295,8 @@ volume_integrate_event(KernelGlobals kg,
                        ccl_private ShaderData *sd,
                        const ccl_private RNGState *rng_state,
                        ccl_private LightSample &ls,
-                       ccl_private VolumeIntegrateResult &result)
+                       ccl_private VolumeIntegrateResult &result,
+                       ccl_global float *ccl_restrict render_buffer)
 {
 #  if defined(__PATH_GUIDING__) && PATH_GUIDING_LEVEL >= 1
   /* The current path throughput which is used later to calculate per-segment throughput. */
@@ -4316,6 +4318,25 @@ volume_integrate_event(KernelGlobals kg,
                                                  state, path, continuation_probability));
   if (continuation_probability == 0.0f) {
     return VOLUME_PATH_MISSED;
+  }
+
+  if (atmosphere_volume_camera_segment_enabled(kg, state)) {
+    /* Endpoint shading handles rays that transmit through the local volume. A scatter turns the
+     * camera ray inside the volume, so only that scattering path must finish here. */
+    float3 indirect_transmittance = one_float3();
+    if (result.indirect_scatter) {
+      indirect_transmittance = atmosphere_volume_process_camera_segment(
+          kg, state, render_buffer, result.indirect_t - ray->tmin);
+      result.indirect_throughput *= rgb_to_spectrum(indirect_transmittance);
+    }
+    if (result.direct_scatter) {
+      const float3 transmittance = (result.indirect_scatter &&
+                                    result.direct_t == result.indirect_t) ?
+                                       indirect_transmittance :
+                                       atmosphere_volume_camera_transmittance(
+                                           kg, state, result.direct_t - ray->tmin);
+      result.direct_throughput *= rgb_to_spectrum(transmittance);
+    }
   }
 
   /* Direct light. */
@@ -4537,7 +4558,7 @@ ccl_device VolumeIntegrateEvent volume_integrate(KernelGlobals kg,
     return VOLUME_PATH_PAUSED;
   }
 
-  return volume_integrate_event(kg, state, ray, &sd, &rng_state, ls, result);
+  return volume_integrate_event(kg, state, ray, &sd, &rng_state, ls, result, render_buffer);
 }
 
 ccl_device VolumeIntegrateEvent
@@ -4600,7 +4621,7 @@ volume_integrate_ray_marching(KernelGlobals kg,
     return VOLUME_PATH_CACHE_MISS;
   }
 
-  return volume_integrate_event(kg, state, ray, &sd, &rng_state, ls, result);
+  return volume_integrate_event(kg, state, ray, &sd, &rng_state, ls, result, render_buffer);
 }
 
 #endif

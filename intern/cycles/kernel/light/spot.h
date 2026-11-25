@@ -39,7 +39,7 @@ ccl_device float2 spot_light_uv(const float3 ray, const float half_cot_half_spot
   return make_float2(ray.y * factor + 0.5f, -(ray.x + ray.y) * factor);
 }
 
-template<bool in_volume_segment>
+template<bool in_volume_segment, bool sample_disk_spread = false>
 ccl_device_inline bool spot_light_sample(KernelGlobals kg,
                                          const ccl_global KernelLight *klight,
                                          const float2 rand,
@@ -120,13 +120,37 @@ ccl_device_inline bool spot_light_sample(KernelGlobals kg,
     ls->P = ls->Ng * klight->spot.radius + klight->co;
   }
   else {
-    /* Point light with ad-hoc radius based on oriented disk. */
-    ls->P = klight->co;
-    if (r_sq > 0.0f) {
-      ls->P += disk_light_sample(lightN, rand) * klight->spot.radius;
+    const float spread_one_minus_cos = 1.0f - klight->spot.atmosphere_disk_cone_cos;
+    const bool sample_spread = sample_disk_spread && !in_volume_segment && d_sq > 0.0f &&
+                               spread_one_minus_cos > 0.0f &&
+                               spread_one_minus_cos <
+                                   sin_sqr_to_one_minus_cos(r_sq / (r_sq + d_sq));
+    if (sample_spread) {
+      /* The disk can subtend a much larger solid angle than a narrow beam. Sample the beam and
+       * intersect the same receiver-facing disk. A direction outside the disk contributes zero. */
+      float cos_theta;
+      ls->D = sample_uniform_cone(-klight->spot.dir, spread_one_minus_cos, rand, &cos_theta, &ls->pdf);
+      const float cos_disk = dot(lightN, -ls->D);
+      if (!(cos_disk > 0.0f)) {
+        return false;
+      }
+      ls->t = d / cos_disk;
+      const float3 offset = d * lightN + ls->t * ls->D;
+      if (len_squared(offset) > r_sq) {
+        return false;
+      }
+      ls->P = klight->co + offset;
     }
-
-    ls->D = safe_normalize_len(ls->P - P, &ls->t);
+    else {
+      /* Point light with ad-hoc radius based on oriented disk. */
+      ls->P = klight->co;
+      if (r_sq > 0.0f) {
+        ls->P += disk_light_sample(lightN, rand) * klight->spot.radius;
+      }
+      ls->D = safe_normalize_len(ls->P - P, &ls->t);
+      const float invarea = (r_sq > 0.0f) ? 1.0f / (r_sq * M_PI_F) : 1.0f;
+      ls->pdf = invarea * light_pdf_area_to_solid_angle(lightN, -ls->D, ls->t);
+    }
     ls->Ng = -ls->D;
 
     /* Attenuation. */
@@ -135,10 +159,6 @@ ccl_device_inline bool spot_light_sample(KernelGlobals kg,
     if (!in_volume_segment && ls->eval_fac == 0.0f) {
       return false;
     }
-
-    /* PDF. */
-    const float invarea = (r_sq > 0.0f) ? 1.0f / (r_sq * M_PI_F) : 1.0f;
-    ls->pdf = invarea * light_pdf_area_to_solid_angle(lightN, -ls->D, ls->t);
   }
 
   return true;

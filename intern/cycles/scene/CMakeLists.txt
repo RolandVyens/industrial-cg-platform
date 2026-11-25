@@ -59,6 +59,8 @@ set(SRC
 )
 
 set(SRC_HEADERS
+  atmosphere_light_bounds.h
+  atmosphere_volume.h
   attribute.h
   bake.h
   background.h

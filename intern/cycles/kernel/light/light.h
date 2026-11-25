@@ -79,7 +79,7 @@ ccl_device_inline bool light_link_object_match(KernelGlobals kg,
 
 /* Sample point on an individual light. */
 
-template<bool in_volume_segment>
+template<bool in_volume_segment, bool sample_spot_disk_spread = false>
 ccl_device_inline bool light_sample(KernelGlobals kg,
                                     const int lamp,
                                     const float2 rand,
@@ -132,7 +132,8 @@ ccl_device_inline bool light_sample(KernelGlobals kg,
     ls->eval_fac = 1.0f;
   }
   else if (type == LIGHT_SPOT) {
-    if (!spot_light_sample<in_volume_segment>(kg, klight, rand, P, N, runtime_flags, ls)) {
+    if (!spot_light_sample<in_volume_segment, sample_spot_disk_spread>(
+            kg, klight, rand, P, N, runtime_flags, ls)) {
       return false;
     }
   }

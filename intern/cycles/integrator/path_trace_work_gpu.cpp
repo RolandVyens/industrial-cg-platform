@@ -15,6 +15,7 @@
 #include "integrator/deep_bounded_work.h"
 #include "integrator/pass_accessor_gpu.h"
 #include "integrator/path_trace_display.h"
+#include "integrator/shadow_path_capacity.h"
 
 #include "scene/scene.h"
 #include "session/buffers.h"
@@ -3070,11 +3071,11 @@ bool PathTraceWorkGPU::enqueue_path_iteration()
    * If not, schedule shadow kernels first to clear out the shadow paths. */
   int num_paths_limit = INT_MAX;
 
-  if (kernel_creates_shadow_paths(kernel)) {
+  const bool use_ao = (device_scene_->data.kernel_features & KERNEL_FEATURE_AO) != 0;
+  const int shadow_paths_per_path = integrator_max_shadow_paths_per_main_path(
+      kernel, use_ao, device_scene_->data.atmosphere_volume.enabled);
+  if (shadow_paths_per_path > 0) {
     compact_shadow_paths();
-
-    /* Number of shadow paths that may be created for every scheduled path. */
-    const int shadow_paths_per_path = kernel_creates_ao_paths(kernel) ? 2 : 1;
 
     int available_shadow_paths = max_num_paths_ - integrator_next_shadow_path_index_.data()[0];
 
@@ -3117,7 +3118,7 @@ bool PathTraceWorkGPU::enqueue_path_iteration()
   enqueue_path_iteration(kernel, num_paths_limit);
 
   /* Update next shadow path index for kernels that can add shadow paths. */
-  if (kernel_creates_shadow_paths(kernel)) {
+  if (shadow_paths_per_path > 0) {
     queue_->copy_from_device(integrator_next_shadow_path_index_);
   }
 
@@ -4032,23 +4033,6 @@ int PathTraceWorkGPU::shadow_catcher_count_possible_splits()
 bool PathTraceWorkGPU::kernel_uses_sorting(DeviceKernel kernel)
 {
   return (kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE ||
-          kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE_RAYTRACE);
-}
-
-bool PathTraceWorkGPU::kernel_creates_shadow_paths(DeviceKernel kernel)
-{
-  return (kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE ||
-          kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE_RAYTRACE ||
-          kernel == DEVICE_KERNEL_INTEGRATOR_INTERSECT_MNEE ||
-          kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_VOLUME ||
-          kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_VOLUME_RAY_MARCHING ||
-          kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_DEDICATED_LIGHT);
-}
-
-bool PathTraceWorkGPU::kernel_creates_ao_paths(DeviceKernel kernel)
-{
-  return (device_scene_->data.kernel_features & KERNEL_FEATURE_AO) &&
-         (kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE ||
           kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE_RAYTRACE);
 }
 

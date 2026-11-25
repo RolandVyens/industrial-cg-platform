@@ -20,6 +20,7 @@ void register_shader_nodes()
 
   register_node_type_sh_add_shader();
   register_node_type_sh_ambient_occlusion();
+  register_node_type_sh_atmosphere_volume();
   register_node_type_sh_attribute();
   register_node_type_sh_background();
   register_node_type_sh_bevel();

@@ -22,6 +22,7 @@ ccl_device_inline void path_state_init_queues(IntegratorState state)
 #ifndef __KERNEL_GPU__
   INTEGRATOR_STATE_WRITE(&state->shadow, shadow_path, queued_kernel) = 0;
   INTEGRATOR_STATE_WRITE(&state->ao, shadow_path, queued_kernel) = 0;
+  INTEGRATOR_STATE_WRITE(&state->atmosphere_shadow, shadow_path, queued_kernel) = 0;
 #endif
 }
 

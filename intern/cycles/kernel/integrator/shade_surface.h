@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "kernel/integrator/atmosphere_volume.h"
 #include "kernel/integrator/path_state.h"
 #include "kernel/integrator/surface_shader.h"
 
@@ -866,6 +867,10 @@ ccl_device int integrate_surface(KernelGlobals kg,
     }
 #endif
 
+    const float atmosphere_segment_length = atmosphere_volume_camera_segment_length(state,
+                                                                                     sd.ray_length);
+    atmosphere_volume_process_camera_segment(kg, state, render_buffer, atmosphere_segment_length);
+
     /* After shader evaluation, in case of texture cache miss. */
     guiding_record_surface_segment(kg, state, &sd);
 
@@ -1085,6 +1090,9 @@ ccl_device int integrate_surface(KernelGlobals kg,
 #ifdef __VOLUME__
   }
   else {
+    const float atmosphere_segment_length = atmosphere_volume_camera_segment_length(state,
+                                                                                     sd.ray_length);
+    atmosphere_volume_process_camera_segment(kg, state, render_buffer, atmosphere_segment_length);
     if (integrate_surface_terminate(state, path_flag)) {
       return LABEL_NONE;
     }
