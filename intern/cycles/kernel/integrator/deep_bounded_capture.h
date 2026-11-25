@@ -361,6 +361,24 @@ ccl_device_forceinline float deep_bounded_surface_alpha(KernelGlobals kg,
   return a;
 }
 
+ccl_device_forceinline float deep_bounded_ray_depth(KernelGlobals kg,
+                                                      const float3 origin,
+                                                      const float3 direction,
+                                                      const float t)
+{
+  /* Volume and surface capture are compiled with different contraction flags.
+   * Evaluate the same ray endpoint with explicit rounding in both kernels. */
+  const float3 point = make_float3(fmaf(direction.x, t, origin.x),
+                                   fmaf(direction.y, t, origin.y),
+                                   fmaf(direction.z, t, origin.z));
+  if (kernel_data.cam.type == CAMERA_PERSPECTIVE || kernel_data.cam.type == CAMERA_ORTHOGRAPHIC) {
+    const float4 z = kernel_data.cam.worldtocamera.z;
+    return fmaf(z.x, point.x, fmaf(z.y, point.y, fmaf(z.z, point.z, z.w)));
+  }
+  const float3 offset = point - camera_position(kg);
+  return sqrtf(fmaf(offset.x, offset.x, fmaf(offset.y, offset.y, offset.z * offset.z)));
+}
+
 ccl_device_forceinline void deep_bounded_surface(KernelGlobals kg,
                                                  ConstIntegratorState state,
                                                  const ccl_private ShaderData *sd,
@@ -405,7 +423,7 @@ ccl_device_forceinline void deep_bounded_surface(KernelGlobals kg,
   integrator_state_read_isect(state, &isect);
   Ray ray;
   integrator_state_read_ray(state, &ray);
-  record.z = record.z_back = camera_z_depth(kg, ray.P + ray.D * isect.t);
+  record.z = record.z_back = deep_bounded_ray_depth(kg, ray.P, ray.D, isect.t);
   record.alpha = a;
   record.object = uint32_t(sd->object) | DEEP_BOUNDED_ELIGIBLE;
   record.shader = uint32_t(sd->shader);
@@ -445,7 +463,7 @@ ccl_device_forceinline void deep_bounded_background(KernelGlobals kg,
     return;
   }
   DeepCaptureRecord record = {};
-  record.z = record.z_back = camera_z_depth(kg, ray.P + ray.D * t);
+  record.z = record.z_back = deep_bounded_ray_depth(kg, ray.P, ray.D, t);
   record.alpha = colour_only ? 0.0f : deep_bounded_surface_alpha(kg, state, 0.0f, 0.0f);
   record.object = DEEP_BOUNDED_NONSURFACE | DEEP_BOUNDED_ELIGIBLE;
   record.shader = 1;
@@ -505,8 +523,8 @@ ccl_device_forceinline bool deep_bounded_commit_volume(KernelGlobals kg,
   const bool coverage_event = scattered || terminated || bridge.reason == BOUNDED_VOLUME_ZERO_EVENT;
   const float begin = coverage_event ? end : ray->tmin;
   DeepCaptureRecord record = {};
-  record.z = camera_z_depth(kg, ray->P + ray->D * begin);
-  record.z_back = camera_z_depth(kg, ray->P + ray->D * end);
+  record.z = deep_bounded_ray_depth(kg, ray->P, ray->D, begin);
+  record.z_back = deep_bounded_ray_depth(kg, ray->P, ray->D, end);
   record.alpha = deep_bounded_surface_alpha(kg, state, deep_bounded_unit(t), 0.0f);
   record.object = DEEP_BOUNDED_NONSURFACE | DEEP_BOUNDED_ELIGIBLE;
   return deep_bounded_append(kg, state, DeepBoundedSourceKind::VOLUME, record, record.z_back);
