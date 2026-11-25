@@ -537,14 +537,35 @@ __device__ __forceinline__ float deep_bounded_atmosphere_energy(
   return 0.0f;
 }
 
-template<bool Physical, bool TrackDepth> struct DeepBoundedGroup {
+template<bool Physical, bool TrackDepth, bool TrackExtinction = false> struct DeepBoundedGroup {
+  static constexpr uint32_t atmosphere_interval = 1u;
+  static constexpr uint32_t native_absorption_event = 2u;
+  static constexpr uint32_t other_geometry = 4u;
+
   DeepBoundedRecord<Physical> record;
   float representative_q;
   float moment = 0.0f;
   float last_z;
   float atmosphere_energy = 0.0f;
+  float extinction_moment = 0.0f;
+  float extinction_end = 0.0f;
+  uint32_t extinction_sources = 0u;
   bool volume;
   bool mature;
+
+  __device__ __forceinline__ static uint32_t extinction_source(
+      const DeepBoundedRecord<Physical> &sample)
+  {
+    /* Unbound non-surface intervals carry only Atmosphere extinction. Native
+     * volume intervals remain eligible for radiance attribution. */
+    if (sample.z < sample.z_back && sample.object == DEEP_BOUNDED_NONSURFACE) {
+      return atmosphere_interval;
+    }
+    if (sample.alpha > 0.0f && deep_bounded_volume_point(sample)) {
+      return native_absorption_event;
+    }
+    return other_geometry;
+  }
 
   __device__ __forceinline__ DeepBoundedGroup(const DeepBoundedRecord<Physical> &first,
                                               const bool mature)
@@ -554,6 +575,11 @@ template<bool Physical, bool TrackDepth> struct DeepBoundedGroup {
         volume(TrackDepth && mature && deep_bounded_volume_point(first)),
         mature(mature)
   {
+    if constexpr (Physical && TrackExtinction) {
+      extinction_sources = extinction_source(first);
+      extinction_end = first.z_back;
+      extinction_moment = 0.5f * first.alpha * (first.z_back - first.z);
+    }
     if constexpr (Physical && TrackDepth) {
       if (mature && first.z == first.z_back) {
         atmosphere_energy = deep_bounded_atmosphere_energy(first);
@@ -599,6 +625,14 @@ template<bool Physical, bool TrackDepth> struct DeepBoundedGroup {
         }
       }
     }
+    if constexpr (Physical && TrackExtinction) {
+      if (!(extinction_sources & other_geometry)) {
+        extinction_sources |= extinction_source(candidate);
+        const float center = candidate.z + 0.5f * (candidate.z_back - candidate.z);
+        extinction_moment = fmaf(candidate.alpha, center - record.z, extinction_moment);
+        extinction_end = fmaxf(extinction_end, candidate.z_back);
+      }
+    }
     /* Under K32 pressure, the first record can be a zero-opacity Atmosphere
      * scatter point at the front of an extinction interval. Folding the interval
      * into an opaque point moves all its extinction before an inserted object. */
@@ -639,6 +673,21 @@ template<bool Physical, bool TrackDepth> struct DeepBoundedGroup {
   __device__ __forceinline__ DeepBoundedRecord<Physical> finish() const
   {
     auto result = record;
+    if constexpr (Physical && TrackExtinction) {
+      /* A run of native absorption events and pure fog intervals has coverage
+       * concentrated near the events. Keep its opacity centroid instead of
+       * spreading the event mass across the whole interval on every merge. */
+      if (extinction_sources == (atmosphere_interval | native_absorption_event) &&
+          record.alpha > 0.0f && record.rgb[0] == 0.0f && record.rgb[1] == 0.0f &&
+          record.rgb[2] == 0.0f)
+      {
+        const float center = record.z + extinction_moment / record.alpha;
+        result.z = result.z_back = fminf(extinction_end, fmaxf(record.z, center));
+        result.object = DEEP_BOUNDED_NONSURFACE | DEEP_BOUNDED_ELIGIBLE;
+        result.shader = 0;
+        return result;
+      }
+    }
     if constexpr (TrackDepth) {
       const float depth_weight = atmosphere_energy > 0.0f ? atmosphere_energy :
                                  volume ? record.alpha : 0.0f;
@@ -869,7 +918,7 @@ deep_bounded_reduce_mature_finite(DeepBoundedRecord<Physical> *input,
   const float scale = mass > 0.0f ? float(capacity) / mass : float(capacity) / float(ordinary);
   float consumed = 0.0f;
   uint32_t written = 0, previous_bin = UINT32_MAX;
-  DeepBoundedGroup<Physical, true> group(input[0], true);
+  DeepBoundedGroup<Physical, true, true> group(input[0], true);
   for (uint32_t i = 0; i <= ordinary; ++i) {
     uint32_t bin = UINT32_MAX;
     if (i < ordinary) {
@@ -893,7 +942,7 @@ deep_bounded_reduce_mature_finite(DeepBoundedRecord<Physical> *input,
       prefix = deep_bounded_unit(prefix + q);
     }
     if (i < ordinary) {
-      group = DeepBoundedGroup<Physical, true>(input[i], true);
+      group = DeepBoundedGroup<Physical, true, true>(input[i], true);
       previous_bin = bin;
     }
   }
