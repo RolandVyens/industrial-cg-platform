@@ -6,6 +6,7 @@
 
 #include "kernel/film/light_passes.h"
 
+#include "kernel/integrator/deep_bounded_capture.h"
 #include "kernel/integrator/guiding.h"
 #include "kernel/integrator/init_from_camera.h"
 #include "kernel/integrator/path_state.h"
@@ -59,7 +60,19 @@ ccl_device_forceinline bool integrator_intersect_terminate(KernelGlobals kg,
    * surfaces in front of emission do we need to evaluate the shader, since we
    * perform MIS as part of indirect rays. */
   const uint32_t path_flag = INTEGRATOR_STATE(state, path, flag);
-  const float continuation_probability = path_state_continuation_probability(kg, state, path_flag);
+  float continuation_probability = path_state_continuation_probability(kg, state, path_flag);
+#if __DEEP_BOUNDED_POLICY__ > 0
+  /* A surviving roulette draw increases the ray weight. A Deep opacity chain
+   * cannot increase its transmission at that depth, and a discarded draw
+   * omits the remaining fog entirely. Finish these transparent camera rays
+   * with their physical weights, still subject to the transparent bounce limit. */
+  if (continuation_probability > 0.0f && continuation_probability < 1.0f &&
+      (path_flag & PATH_RAY_TRANSPARENT) && deep_bounded_camera_chain(kg, state) &&
+      deep_bounded_atmosphere_active(kg))
+  {
+    continuation_probability = 1.0f;
+  }
+#endif
   INTEGRATOR_STATE_WRITE(state, path, continuation_probability) = continuation_probability;
 
   guiding_record_continuation_probability(kg, state, continuation_probability);
