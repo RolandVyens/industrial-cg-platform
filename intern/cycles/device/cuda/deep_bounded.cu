@@ -10,6 +10,7 @@ namespace {
 
 constexpr int block_size = 256;
 
+#include "integrator/deep_bounded_encoding.h"
 #include "kernel/integrator/deep_bounded_numeric.h"
 
 __device__ uint32_t thread_index()
@@ -305,7 +306,8 @@ template<bool Physical, bool Simple> __device__ void encode(const DeepBoundedDis
     const uint64_t j = offset + i;
     deep_bounded_ptr<float>(e.z)[j] = r.z;
     deep_bounded_ptr<float>(e.z_back)[j] = r.z_back;
-    const float alpha = encoded_value(e.rgba, j * (rgb ? 4 : 1) + (rgb ? 3 : 0), r.alpha, e.half);
+    const float alpha = encoded_value(
+        e.rgba, j * (rgb ? 4 : 1) + (rgb ? 3 : 0), deep_bounded_encoded_alpha(r, rgb), e.half);
     if constexpr (Physical) {
       if (rgb) {
         const float inverse = 1.0f / fmaxf(1.0f - prefix, 0x1p-23f);

@@ -455,7 +455,9 @@ if(WITH_CYCLES_DEVICE_OPTIX AND CUDA_NVCC_EXECUTABLE)
     COMMAND ${CUDA_NVCC_EXECUTABLE} -std=c++17 --ptx -arch=compute_50
       -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
       -I "${CMAKE_CURRENT_SOURCE_DIR}/.." -o "${deep_bounded_ptx}" "${deep_bounded_source}"
-    DEPENDS "${deep_bounded_source}" ${SRC_KERNEL_INTEGRATOR_HEADERS}
+    DEPENDS "${deep_bounded_source}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../integrator/deep_bounded_encoding.h"
+      ${SRC_KERNEL_INTEGRATOR_HEADERS}
     VERBATIM
   )
   set(deep_bounded_binaries "${deep_bounded_ptx}")
