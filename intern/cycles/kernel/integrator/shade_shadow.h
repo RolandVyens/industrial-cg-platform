@@ -324,8 +324,13 @@ ccl_device void integrator_shade_shadow(KernelGlobals kg,
     }
   }
 
-  guiding_record_direct_light(kg, state);
-  film_write_direct_light(kg, state, render_buffer);
+  if (film_is_atmosphere_shadow(state)) {
+    film_write_atmosphere_shadow_scatter(kg, state, render_buffer);
+  }
+  else {
+    guiding_record_direct_light(kg, state);
+    film_write_direct_light(kg, state, render_buffer);
+  }
   integrator_shadow_path_terminate(state, DEVICE_KERNEL_INTEGRATOR_SHADE_SHADOW);
 }
 

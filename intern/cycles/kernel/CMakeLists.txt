@@ -168,6 +168,7 @@ set(SRC_KERNEL_CAMERA_HEADERS
 
 set(SRC_KERNEL_FILM_HEADERS
   film/adaptive_sampling.h
+  film/atmosphere_passes.h
   film/aov_passes.h
   film/data_passes.h
   film/deep_write.h
@@ -180,6 +181,14 @@ set(SRC_KERNEL_FILM_HEADERS
 )
 
 set(SRC_KERNEL_INTEGRATOR_HEADERS
+  integrator/atmosphere_volume.h
+  integrator/atmosphere_volume_estimator.h
+  integrator/atmosphere_volume_field.h
+  integrator/atmosphere_volume_light.h
+  integrator/atmosphere_volume_light_bounds.h
+  integrator/atmosphere_volume_medium.h
+  integrator/atmosphere_volume_sampling.h
+  integrator/atmosphere_volume_visibility.h
   integrator/deep_bounded_schema.h
   integrator/deep_bounded_types.h
   integrator/deep_bounded_capture.h

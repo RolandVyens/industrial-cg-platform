@@ -4,6 +4,7 @@
 
 #include "scene/background.h"
 #include "device/device.h"
+#include "scene/atmosphere_volume.h"
 #include "scene/integrator.h"
 #include "scene/light.h"
 #include "scene/scene.h"
@@ -32,12 +33,28 @@ NODE_DEFINE(Background)
 
   SOCKET_STRING(lightgroup, "Light Group", ustring());
 
+  SOCKET_BOOLEAN(atmosphere_enabled, "Atmosphere Enabled", false);
+  SOCKET_COLOR(atmosphere_color, "Atmosphere Color", one_float3());
+  SOCKET_FLOAT(atmosphere_density, "Atmosphere Density", 0.0f);
+  SOCKET_COLOR(atmosphere_attenuation_color, "Atmosphere Attenuation Color", one_float3());
+  SOCKET_FLOAT(atmosphere_attenuation, "Atmosphere Attenuation", 0.0f);
+  SOCKET_FLOAT(atmosphere_anisotropy, "Atmosphere Anisotropy", 0.0f);
+  SOCKET_INT(atmosphere_samples_per_light,
+             "Atmosphere Samples per Light",
+             AtmosphereVolumeLightSampleContract::default_value);
+  SOCKET_FLOAT(atmosphere_camera_visibility, "Atmosphere Camera Visibility", 1.0f);
+  SOCKET_NODE(
+      atmosphere_density_program, "Atmosphere Density Program", Shader::get_node_type());
+  SOCKET_NODE(atmosphere_color_program, "Atmosphere Color Program", Shader::get_node_type());
+
   return type;
 }
 
 Background::Background() : Node(get_node_type())
 {
   shader = nullptr;
+  atmosphere_density_program = nullptr;
+  atmosphere_color_program = nullptr;
 }
 
 Background::~Background()
@@ -63,6 +80,7 @@ void Background::device_update(Device *device, DeviceScene *dscene, Scene *scene
 
   /* set shader index and transparent option */
   KernelBackground *kbackground = &dscene->data.background;
+  KernelAtmosphereVolume *katmosphere = &dscene->data.atmosphere_volume;
 
   kbackground->transparent = transparent;
   kbackground->surface_shader = scene->shader_manager->get_shader_id(bg_shader);
@@ -83,6 +101,28 @@ void Background::device_update(Device *device, DeviceScene *dscene, Scene *scene
   else {
     kbackground->volume_shader = SHADER_NONE;
   }
+
+  katmosphere->color = make_float4(
+      atmosphere_color.x, atmosphere_color.y, atmosphere_color.z, 0.0f);
+  katmosphere->attenuation_color = make_float4(atmosphere_attenuation_color.x,
+                                               atmosphere_attenuation_color.y,
+                                               atmosphere_attenuation_color.z,
+                                               0.0f);
+  katmosphere->density = atmosphere_density;
+  katmosphere->attenuation = atmosphere_attenuation;
+  katmosphere->anisotropy = atmosphere_anisotropy;
+  katmosphere->camera_visibility = atmosphere_camera_visibility;
+  katmosphere->enabled = atmosphere_enabled;
+  katmosphere->samples_per_light = AtmosphereVolumeLightSampleContract::clamp(
+      atmosphere_samples_per_light);
+  katmosphere->density_program_shader = atmosphere_density_program ?
+                                            scene->shader_manager->get_shader_id(
+                                                atmosphere_density_program) :
+                                            SHADER_NONE;
+  katmosphere->color_program_shader = atmosphere_color_program ?
+                                          scene->shader_manager->get_shader_id(
+                                              atmosphere_color_program) :
+                                          SHADER_NONE;
 
   /* No background node, make world shader invisible to all rays, to skip evaluation in kernel. */
   if (bg_shader->graph->nodes.size() <= 1) {

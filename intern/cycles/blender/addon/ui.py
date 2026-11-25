@@ -1159,6 +1159,9 @@ class CYCLES_RENDER_PT_passes_light(CyclesButtonsPanel, Panel):
             col.prop(cycles_view_layer, "use_pass_volume_transmit", text="Transmit")
             col.prop(cycles_view_layer, "use_pass_volume_majorant", text="Majorant")
 
+        col = layout.column(heading="Atmosphere", align=True)
+        col.prop(cycles_view_layer, "use_pass_atmosphere", text="Atmosphere")
+
         col = layout.column(heading="Other", align=True)
         col.prop(view_layer, "use_pass_emit", text="Emission")
         col.prop(view_layer, "use_pass_environment")

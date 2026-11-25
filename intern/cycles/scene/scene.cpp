@@ -142,7 +142,7 @@ void Scene::free_memory(bool final)
     geometry_manager->device_free(device, &dscene, true);
     shader_manager->device_free(device, &dscene, this);
     osl_manager->device_free(device, &dscene, this);
-    light_manager->device_free(device, &dscene);
+    light_manager->device_free(device, &dscene, this);
     particle_system_manager->device_free(device, &dscene);
     bake_manager->device_free(device, &dscene);
     volume_manager->device_free(&dscene);

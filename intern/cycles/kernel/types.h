@@ -274,13 +274,16 @@ enum PathRayFlag : uint32_t {
   /* Volume scattering probability guiding. This flag is added to path where the primary ray passed
    * through the volume without scattering. */
   PATH_RAY_VOLUME_PRIMARY_TRANSMIT = (1U << 24U),
-
   /* The current shadow ray is a light linking (forward) and not next-event shadow ray. */
   PATH_RAY_SHADOW_FOR_LIGHT_LINKING = (1U << 25U),
 
   /* Primary camera path is traversing geometry only to capture a complete Deep volume optical
    * profile. The regular Beauty path is restarted from the original camera ray afterwards. */
   PATH_RAY_DEEP_VOLUME_OPTICAL = (1U << 26U),
+
+
+  /* Shadow path carries an evaluated Atmosphere product into its dedicated accumulator. */
+  PATH_RAY_ATMOSPHERE = (1U << 29U),
 };
 
 // 8bit enum, just in case we need to move more variables in it
@@ -373,6 +376,7 @@ enum PassType {
   PASS_VOLUME_INDIRECT,
   PASS_VOLUME_SCATTER,
   PASS_VOLUME_TRANSMIT,
+  PASS_ATMOSPHERE,
   PASS_CATEGORY_LIGHT_END = 31,
 
   /* Data passes */
@@ -1494,6 +1498,9 @@ struct KernelSpotLight {
   float cos_half_larger_spread;
   /* Distance from the apex of the smallest enclosing cone of the light spread to light center. */
   float ray_segment_dp;
+  /* World-space spread bound for camera Atmosphere sampling of disk spots. Zero disables it. */
+  float atmosphere_disk_cone_cos;
+  int atmosphere_has_shear;
 };
 
 /* PointLight is SpotLight with only radius and invarea being used. */
@@ -1509,6 +1516,8 @@ struct KernelAreaLight {
   float normalize_spread;
   float pad[2];
 };
+
+static_assert(sizeof(KernelSpotLight) <= sizeof(KernelAreaLight));
 
 struct KernelSunLight {
   float angle;
@@ -1528,7 +1537,9 @@ struct KernelLight {
   float strength[3];
   float shadow_color[3];
   int use_caustics;
-  int pad[2];
+  /* First light only. Zero means linear traversal, negative adds a lamp remap after the nodes. */
+  int atmosphere_bounds_offset;
+  int pad;
   union {
     KernelSpotLight spot;
     KernelAreaLight area;
@@ -1536,6 +1547,21 @@ struct KernelLight {
   };
 };
 static_assert_align(KernelLight, 16);
+
+/* Preorder Atmosphere light-bound nodes in the shared float lookup buffer.
+ * Index fields are exact integers and traversal preserves the native lamp order. */
+enum AtmosphereLightBoundField {
+  ATMOSPHERE_BOUND_END,
+  ATMOSPHERE_BOUND_FIRST_LAMP,
+  ATMOSPHERE_BOUND_LAMP_COUNT,
+  ATMOSPHERE_BOUND_AXIS,
+  ATMOSPHERE_BOUND_ORIGIN,
+  ATMOSPHERE_BOUND_SLOPE_LO,
+  ATMOSPHERE_BOUND_SLOPE_HI = ATMOSPHERE_BOUND_SLOPE_LO + 2,
+  ATMOSPHERE_BOUND_EXTENT_LO = ATMOSPHERE_BOUND_SLOPE_HI + 2,
+  ATMOSPHERE_BOUND_EXTENT_HI = ATMOSPHERE_BOUND_EXTENT_LO + 2,
+  ATMOSPHERE_BOUND_STRIDE = 16,
+};
 
 struct KernelLightDistribution {
   float totarea;

@@ -39,6 +39,11 @@ class Shader;
 class ShaderGraph;
 class TaskPool;
 
+struct AtmosphereProgram {
+  Shader *density = nullptr;
+  Shader *color = nullptr;
+};
+
 struct BlenderDeepOutputRequirements {
   bool direct = false;
   bool compositor = false;
@@ -288,6 +293,7 @@ class BlenderSync {
   set<float> motion_times;
   void *world_map;
   bool world_recalc;
+  AtmosphereProgram atmosphere_program;
   BlenderViewportParameters viewport_parameters;
 
   Scene *scene;

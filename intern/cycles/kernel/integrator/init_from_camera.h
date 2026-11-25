@@ -447,9 +447,6 @@ ccl_device_inline Spectrum integrate_camera_sample(KernelGlobals kg,
   return camera_sample(kg, x, y, rand_filter, rand_time, rand_lens, ray, r_cache_miss, deep_raster);
 }
 
-/* Return false to indicate that this pixel is finished.
- * Used by CPU implementation to not attempt to sample pixel for multiple samples once its known
- * that the pixel did converge. */
 ccl_device bool integrator_init_from_camera(KernelGlobals kg,
                                             IntegratorState state,
                                             const ccl_global KernelWorkTile *ccl_restrict tile,

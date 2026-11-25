@@ -446,35 +446,44 @@ ccl_device_inline bool ray_cone_intersect(const float3 axis,
   const float inv_len = inversesqrtf(len_squared(D));
   D *= inv_len;
 
+  /* Move the quadratic's origin close to the cone apex. Computing its discriminant in
+   * camera-origin coordinates loses the width of narrow distant intersections to cancellation. */
+  const float shift = -dot(P, D);
+  const float3 local_P = P + shift * D;
   const float AD = dot(axis, D);
-  const float AP = dot(axis, P);
-
+  const float AP = dot(axis, local_P);
   const float a = sqr(AD) - cos_angle_sq;
-  const float b = 2.0f * (AD * AP - cos_angle_sq * dot(D, P));
-  const float c = sqr(AP) - cos_angle_sq * dot(P, P);
+  const float b = 2.0f * (AD * AP - cos_angle_sq * dot(D, local_P));
+  const float c = sqr(AP) - cos_angle_sq * dot(local_P, local_P);
 
   float tmin = 0.0f;
   float tmax = FLT_MAX;
-  bool valid = solve_quadratic(a, b, c, tmin, tmax);
+  if (!solve_quadratic(a, b, c, tmin, tmax)) {
+    return false;
+  }
 
-  /* Check if the intersections are in the same hemisphere as the cone. */
+  /* Determine the cone half before shifting the roots back to ray coordinates. */
   const bool tmin_valid = AP + tmin * AD > 0.0f;
   const bool tmax_valid = AP + tmax * AD > 0.0f;
-
-  valid &= (tmin_valid || tmax_valid);
-
+  if (!tmin_valid && !tmax_valid) {
+    return false;
+  }
   if (!tmax_valid) {
-    tmax = tmin;
+    tmax = tmin + shift;
     tmin = 0.0f;
   }
   else if (!tmin_valid) {
-    tmin = tmax;
+    tmin = tmax + shift;
     tmax = FLT_MAX;
+  }
+  else {
+    tmin += shift;
+    tmax += shift;
   }
 
   *t_range = intervals_intersection(*t_range, {tmin * inv_len, tmax * inv_len});
 
-  return valid && !t_range->is_empty();
+  return !t_range->is_empty();
 }
 
 CCL_NAMESPACE_END
