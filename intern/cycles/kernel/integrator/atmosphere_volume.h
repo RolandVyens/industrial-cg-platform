@@ -168,21 +168,20 @@ ccl_device_inline float3 atmosphere_volume_commit_camera_segment(
     const float segment_length)
 {
   const uint32_t path_flag = INTEGRATOR_STATE(state, path, flag);
-  /* Camera initialization counts the sample. Each visible segment of the original path
-   * contributes radiance and opacity, including continuations through transparent surfaces. */
+  /* Catcher clones participate in the shadow ratio, while the original path owns the AOV. */
   if (!(path_flag & PATH_RAY_SHADOW_CATCHER_PASS)) {
     film_write_atmosphere_camera_contribution(kg, state, segment.alpha, render_buffer);
-    atmosphere_volume_enqueue_delivery_scatter(kg,
-                                                state,
-                                                render_buffer,
-                                                segment_length,
-                                                medium->density,
-                                                medium->extinction,
-                                                medium->scatter_color,
-                                                medium->camera_visibility,
-                                                density_integral,
-                                                (uint)INTEGRATOR_STATE(state, path, sample));
   }
+  atmosphere_volume_enqueue_delivery_scatter(kg,
+                                              state,
+                                              render_buffer,
+                                              segment_length,
+                                              medium->density,
+                                              medium->extinction,
+                                              medium->scatter_color,
+                                              medium->camera_visibility,
+                                              density_integral,
+                                              (uint)INTEGRATOR_STATE(state, path, sample));
 
   /* Camera scattering starts with the incoming throughput. Attenuate Beauty after enqueueing. */
   INTEGRATOR_STATE_WRITE(state, path, throughput) *= rgb_to_spectrum(segment.throughput_scale);

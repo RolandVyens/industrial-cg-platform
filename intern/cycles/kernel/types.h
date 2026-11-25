@@ -449,8 +449,6 @@ enum PassType {
    * When reading this pass, it is converted to majorant transmittance */
   PASS_VOLUME_MAJORANT,
   PASS_VOLUME_MAJORANT_SAMPLE_COUNT,
-  /* Private completed-item count for the independent Atmosphere estimator. */
-  PASS_ATMOSPHERE_SAMPLE_COUNT,
   PASS_CATEGORY_DATA_END = 63,
 
   /* Denoising passes */

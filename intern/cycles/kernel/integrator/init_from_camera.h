@@ -9,7 +9,6 @@
 
 #include "kernel/film/adaptive_sampling.h"
 #include "kernel/film/deep_write.h"
-#include "kernel/film/atmosphere_passes.h"
 #include "kernel/film/light_passes.h"
 
 #include "kernel/integrator/deep_optical_capture.h"
@@ -551,11 +550,6 @@ ccl_device bool integrator_init_from_camera(KernelGlobals kg,
 #  endif
 #endif
 
-  /* Count exactly once after camera setup, including zero-throughput samples. Cached texture
-   * retries only reach here on success, and later path continuations never own the denominator. */
-  if (kernel_data.atmosphere_volume.enabled) {
-    film_write_atmosphere_accumulator_count(kg, state, render_buffer);
-  }
   if (is_zero(T)) {
     if (tile == nullptr) {
       integrator_path_terminate(

@@ -11,32 +11,6 @@
 
 CCL_NAMESPACE_BEGIN
 
-ccl_device_inline void film_write_atmosphere_accumulator_count_value(
-    ccl_global float *ccl_restrict completed_items)
-{
-  film_write_pass_float(completed_items, 1.0f);
-}
-
-ccl_device_inline void film_write_atmosphere_accumulator_count(
-    KernelGlobals kg,
-    ConstIntegratorState state,
-    ccl_global float *ccl_restrict render_buffer)
-{
-#ifdef __PASSES__
-  if (kernel_data.film.pass_atmosphere_sample_count == PASS_UNUSED) {
-    return;
-  }
-
-  ccl_global float *buffer = film_pass_pixel_render_buffer(kg, state, render_buffer);
-  film_write_atmosphere_accumulator_count_value(
-      buffer + kernel_data.film.pass_atmosphere_sample_count);
-#else
-  (void)kg;
-  (void)state;
-  (void)render_buffer;
-#endif
-}
-
 ccl_device_inline void film_write_atmosphere_camera_contribution(
     KernelGlobals kg,
     ConstIntegratorState state,
@@ -44,15 +18,13 @@ ccl_device_inline void film_write_atmosphere_camera_contribution(
     ccl_global float *ccl_restrict render_buffer)
 {
 #ifdef __PASSES__
-  if (kernel_data.film.pass_atmosphere == PASS_UNUSED ||
-      kernel_data.film.pass_atmosphere_sample_count == PASS_UNUSED)
-  {
+  if (kernel_data.film.pass_atmosphere == PASS_UNUSED) {
     return;
   }
 
   ccl_global float *buffer = film_pass_pixel_render_buffer(kg, state, render_buffer);
   const Spectrum throughput = INTEGRATOR_STATE(state, path, throughput);
-  /* The camera initializer owns the sample count. */
+  /* The standalone pass is normalized by Film's regular camera sample count. */
   film_write_pass_float(buffer + kernel_data.film.pass_atmosphere + 3,
                         average(throughput) * alpha);
 #else
@@ -63,21 +35,33 @@ ccl_device_inline void film_write_atmosphere_camera_contribution(
 #endif
 }
 
-/* The camera's resolved scatter is part of Combined before any display, denoising, or adaptive
- * sampling pass reads it. Keep the same contribution in the standalone Atmosphere pass. */
+/* Route radiance like the native Film passes so the matched catcher path and matte
+ * are included in the shadow ratio. Only the original path owns the Atmosphere AOV. */
 ccl_device_inline void film_write_atmosphere_radiance(
     KernelGlobals kg,
     ccl_global float *ccl_restrict buffer,
     const Spectrum contribution,
+    const uint32_t path_flag,
     const int sample,
     const int lightgroup)
 {
-  if (kernel_data.film.pass_atmosphere != PASS_UNUSED) {
+  if (!(path_flag & PATH_RAY_SHADOW_CATCHER_PASS) &&
+      kernel_data.film.pass_atmosphere != PASS_UNUSED)
+  {
     film_write_pass_spectrum(buffer + kernel_data.film.pass_atmosphere, contribution);
   }
-  film_write_pass_spectrum(buffer + kernel_data.film.pass_combined, contribution);
+#ifdef __SHADOW_CATCHER__
+  if (film_write_shadow_catcher(kg, path_flag, contribution, buffer)) {
+    return;
+  }
+#endif
+  if (kernel_data.film.pass_combined != PASS_UNUSED) {
+    film_write_pass_spectrum(buffer + kernel_data.film.pass_combined, contribution);
+  }
   film_write_adaptive_buffer(kg, sample, contribution, buffer);
-  film_write_lightgroup_pass(buffer, kernel_data.film.pass_lightgroup, lightgroup, contribution);
+  if (!(path_flag & PATH_RAY_SHADOW_CATCHER_HIT)) {
+    film_write_lightgroup_pass(buffer, kernel_data.film.pass_lightgroup, lightgroup, contribution);
+  }
 }
 
 ccl_device_inline void film_write_atmosphere_accumulator_scatter(
@@ -96,8 +80,12 @@ ccl_device_inline void film_write_atmosphere_accumulator_scatter(
   Spectrum contribution = INTEGRATOR_STATE(state, path, throughput) *
                           rgb_to_spectrum(scatter_rgb);
   film_clamp_light(kg, &contribution, 0);
-  film_write_atmosphere_radiance(
-      kg, buffer, contribution, INTEGRATOR_STATE(state, path, sample), lightgroup);
+  film_write_atmosphere_radiance(kg,
+                                buffer,
+                                contribution,
+                                INTEGRATOR_STATE(state, path, flag),
+                                INTEGRATOR_STATE(state, path, sample),
+                                lightgroup);
 #else
   (void)kg;
   (void)state;
@@ -113,7 +101,7 @@ ccl_device_inline bool film_is_atmosphere_shadow(ConstIntegratorShadowState stat
 }
 
 /* The queued Cycles shadow path already contains the evaluated product and any transparent-shadow
- * throughput. Camera initialization and segment shading own the count and alpha respectively. */
+ * throughput. Camera segment shading accumulates the standalone pass alpha. */
 ccl_device_inline void film_write_atmosphere_shadow_scatter(
     KernelGlobals kg,
     ConstIntegratorShadowState state,
@@ -126,6 +114,7 @@ ccl_device_inline void film_write_atmosphere_shadow_scatter(
   film_write_atmosphere_radiance(kg,
                                 buffer,
                                 contribution,
+                                INTEGRATOR_STATE(state, shadow_path, flag),
                                 INTEGRATOR_STATE(state, shadow_path, sample),
                                 int(INTEGRATOR_STATE(state, shadow_path, lightgroup)) - 1);
 #else
