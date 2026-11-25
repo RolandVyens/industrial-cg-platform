@@ -62,6 +62,9 @@ struct AtmosphereProductDomainNode {
   LightSample light_sample;
   float3 P;
   float3 scatter;
+#if __DEEP_BOUNDED_POLICY__ == 3
+  float camera_distance;
+#endif
   bool is_constant_light_shader;
   bool valid;
 };
@@ -173,10 +176,185 @@ ccl_device_inline AtmosphereProductDomainNode atmosphere_volume_eval_product_dom
                  light_transmittance * (phase * product_weight);
   node.light_sample = source.light_sample;
   node.P = P;
+#if __DEEP_BOUNDED_POLICY__ == 3
+  node.camera_distance = distance;
+#endif
   node.is_constant_light_shader = source.is_constant_light_shader;
   node.valid = true;
   return node;
 }
+
+
+#if __DEEP_BOUNDED_POLICY__ > 0
+/* The per-channel weights describe the clear and fogged parts of the already
+ * accumulated incoming Beauty throughput. Their sum at distance zero is one. */
+struct AtmosphereDeepTransmission {
+  float3 clear_weight;
+  float3 fog_weight;
+  float3 extinction;
+  const ccl_private AtmosphereCameraDensityIntegral *density;
+};
+
+ccl_device_inline float3 atmosphere_deep_optical_depth(
+    KernelGlobals kg, const ccl_private AtmosphereDeepTransmission &medium, const float t)
+{
+  return medium.density ? atmosphere_volume_camera_optical_depth(kg, medium.density, t) :
+                          medium.extinction * t;
+}
+
+ccl_device_inline float atmosphere_deep_prefix(
+    const ccl_private AtmosphereDeepTransmission &medium, const float3 depth)
+{
+  return reduce_add(medium.clear_weight + medium.fog_weight * exp(-depth));
+}
+
+ccl_device_inline bool atmosphere_deep_append_interval(KernelGlobals kg,
+                                                      IntegratorState state,
+                                                      const ccl_private Ray &ray,
+                                                      const float a,
+                                                      const float b,
+                                                      const float transmission,
+                                                      const ccl_private DeepCaptureRecord *native,
+                                                      const float native_fraction)
+{
+  DeepCaptureRecord record = {};
+  record.z = deep_bounded_ray_depth(kg, ray.P, ray.D, ray.tmin + a);
+  record.z_back = deep_bounded_ray_depth(kg, ray.P, ray.D, ray.tmin + b);
+  record.alpha = deep_bounded_surface_alpha(kg, state, transmission, 0.0f);
+  record.object = native ? native->object : DEEP_BOUNDED_NONSURFACE;
+  if (native) {
+    record.shader = native->shader;
+#  if __DEEP_BOUNDED_POLICY__ == 3
+    for (int c = 0; c < 3; ++c) {
+      record.rgb[c] = native_fraction * native->rgb[c];
+    }
+#  endif
+  }
+  (void)native_fraction;
+  if (record.alpha == 0.0f && !native) {
+    return true;
+  }
+  return deep_bounded_append(kg, state, DeepBoundedSourceKind::VOLUME, record, false);
+}
+
+ccl_device_noinline float atmosphere_deep_capture_segment(
+    KernelGlobals kg,
+    IntegratorState state,
+    const float segment_length,
+    const float3 extinction,
+    const float3 fog_fraction,
+    const ccl_private AtmosphereCameraDensityIntegral *density,
+    const float scatter_distance = -1.0f)
+{
+  if (!deep_bounded_camera_chain(kg, state)) {
+    return 0.0f;
+  }
+
+  Ray ray;
+  integrator_state_read_ray(state, &ray);
+  const float3 incoming = max(spectrum_to_rgb(INTEGRATOR_STATE(state, path, throughput)),
+                              zero_float3());
+  const float total = reduce_add(incoming);
+  if (!(total > 0.0f) || !isfinite_safe(total)) {
+    return 0.0f;
+  }
+  const float3 normalized = incoming / total;
+  const AtmosphereDeepTransmission medium{
+      normalized * (one_float3() - fog_fraction), normalized * fog_fraction, extinction, density};
+
+  DeepCaptureRecord native = {};
+  float native_transmission = 1.0f;
+  const bool overlaps_native =
+      (kernel_data.kernel_features & KERNEL_FEATURE_VOLUME) &&
+      deep_bounded_take_atmosphere_overlap(
+          kg,
+          state,
+          deep_bounded_ray_depth(kg, ray.P, ray.D, ray.tmin),
+          deep_bounded_ray_depth(kg, ray.P, ray.D, ray.tmin + segment_length),
+          native,
+          native_transmission);
+  const float native_depth = !overlaps_native ? 0.0f :
+                             native_transmission > 0.0f ? -logf(native_transmission) :
+                                                         FLT_MAX;
+  const float native_opacity = 1.0f - native_transmission;
+
+  const bool has_point = __DEEP_BOUNDED_POLICY__ == 3 && scatter_distance > 0.0f &&
+                         scatter_distance < segment_length;
+  constexpr int max_refinement = 4;
+  constexpr float absolute_error = 1e-3f;
+  float anchor = 0.0f;
+  float a = 0.0f;
+  float3 tau_a = zero_float3();
+  float prefix_a = 1.0f;
+  for (int step = 0; step < (density ? ATMOSPHERE_VOLUME_FIELD_STEPS : 1); ++step) {
+    const float base_end =
+        density && step + 1 < ATMOSPHERE_VOLUME_FIELD_STEPS ?
+            min(float(step + 1) * density->step_size, segment_length) : segment_length;
+    float b = base_end;
+    float deferred[max_refinement];
+    int remaining = 0;
+    while (a < base_end) {
+      if (has_point && a < scatter_distance && scatter_distance < b) {
+        deferred[remaining++] = b;
+        b = scatter_distance;
+      }
+      const float3 tau_b = atmosphere_deep_optical_depth(kg, medium, b);
+      const float3 delta = max(tau_b - tau_a, zero_float3());
+      const bool has_clear = reduce_max(medium.clear_weight) > 0.0f;
+      const float spread = reduce_max(delta) - (has_clear ? 0.0f : reduce_min(delta));
+      const float middle = a + (b - a) * 0.5f;
+      /* In each density cell, log(prefix) is a log-sum-exp. Its second derivative
+       * is bounded by the squared rate range. Bound the Beer interpolation gap
+       * without a second density evaluation. */
+      const float error_bound = prefix_a * min(1.0f, spread * spread * 0.125f);
+      if (error_bound > absolute_error && remaining < max_refinement &&
+          middle > a && middle < b)
+      {
+        deferred[remaining++] = b;
+        b = middle;
+        continue;
+      }
+      const float prefix_b = atmosphere_deep_prefix(medium, tau_b);
+      const float conditional = prefix_a > 0.0f ?
+                                    deep_bounded_unit(prefix_b / prefix_a) : 1.0f;
+      const float native_part = (b - a) / segment_length;
+      const float native_interval_depth = native_depth * native_part;
+      const float native_fraction = native_opacity > 0.0f ?
+          expf(-native_depth * (a / segment_length)) * -expm1f(-native_interval_depth) /
+              native_opacity :
+          native_part;
+      if (!atmosphere_deep_append_interval(kg,
+                                            state,
+                                            ray,
+                                            a,
+                                            b,
+                                            conditional * expf(-native_interval_depth),
+                                            overlaps_native ? &native : nullptr,
+                                            native_fraction))
+      {
+        return 0.0f;
+      }
+      if (has_point && b == scatter_distance) {
+        DeepCaptureRecord point = {};
+        point.z = point.z_back = deep_bounded_ray_depth(kg, ray.P, ray.D, ray.tmin + b);
+        point.object = DEEP_BOUNDED_NONSURFACE | DEEP_BOUNDED_ELIGIBLE;
+        point.shader = DEEP_BOUNDED_ATMOSPHERE_SHADER;
+        if (!deep_bounded_append(kg, state, DeepBoundedSourceKind::POINT, point, false)) {
+          return 0.0f;
+        }
+        anchor = point.z;
+      }
+      a = b;
+      tau_a = tau_b;
+      prefix_a = prefix_b;
+      if (remaining) {
+        b = deferred[--remaining];
+      }
+    }
+  }
+  return anchor;
+}
+#endif
 
 ccl_device_noinline void atmosphere_volume_enqueue_delivery_scatter(KernelGlobals kg,
                                                                     IntegratorState state,
@@ -192,19 +370,25 @@ ccl_device_noinline void atmosphere_volume_enqueue_delivery_scatter(KernelGlobal
                                                                             *density_integral,
                                                                     const uint sample)
 {
+#if __DEEP_BOUNDED_POLICY__ > 0
+  const bool capture_deep = deep_bounded_camera_chain(kg, state);
+#endif
   const bool has_density_program = kernel_data.atmosphere_volume.density_program_shader !=
                                    SHADER_NONE;
   if (!(kernel_data.integrator.use_direct_light && (density > 0.0f || has_density_program) &&
         (reduce_max(extinction) > 0.0f || has_density_program) && segment_length > 0.0f &&
-        reduce_max(scatter_weight) > 0.0f))
+        reduce_max(scatter_weight) > 0.0f && kernel_data.integrator.num_lights > 0))
   {
+#if __DEEP_BOUNDED_POLICY__ > 0
+    if (capture_deep) {
+      atmosphere_deep_capture_segment(
+          kg, state, segment_length, extinction, scatter_weight, density_integral);
+    }
+#endif
     return;
   }
 
   const int num_lights = kernel_data.integrator.num_lights;
-  if (num_lights <= 0) {
-    return;
-  }
 
   const AtmosphereLightVolumeContext ctx = atmosphere_volume_make_light_volume_context(
       kg, state, segment_length, density, extinction, scatter_color);
@@ -284,6 +468,17 @@ ccl_device_noinline void atmosphere_volume_enqueue_delivery_scatter(KernelGlobal
     /* This segment's camera mixture is shared by every candidate. Apply it after selection. */
     const float3 scatter = (selected.scatter / selected_weight) *
                            (weight_sum / node_count) * scatter_weight;
+    float deep_anchor = 0.0f;
+#if __DEEP_BOUNDED_POLICY__ > 0
+    if (capture_deep) {
+      float camera_distance = -1.0f;
+#  if __DEEP_BOUNDED_POLICY__ == 3
+      camera_distance = selected.camera_distance;
+#  endif
+      deep_anchor = atmosphere_deep_capture_segment(
+          kg, state, segment_length, extinction, scatter_weight, density_integral, camera_distance);
+    }
+#endif
     atmosphere_volume_enqueue_visibility(kg,
                                          state,
                                          render_buffer,
@@ -291,8 +486,15 @@ ccl_device_noinline void atmosphere_volume_enqueue_delivery_scatter(KernelGlobal
                                          selected.P,
                                          ctx.ray_time,
                                          scatter,
-                                         selected.is_constant_light_shader);
+                                         selected.is_constant_light_shader,
+                                         deep_anchor);
   }
+#if __DEEP_BOUNDED_POLICY__ > 0
+  else if (capture_deep) {
+    atmosphere_deep_capture_segment(
+        kg, state, segment_length, extinction, scatter_weight, density_integral);
+  }
+#endif
 }
 
 #undef ATMOSPHERE_VOLUME_SAMPLE_PDF_CUTOFF

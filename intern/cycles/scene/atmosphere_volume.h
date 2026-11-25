@@ -8,7 +8,7 @@ CCL_NAMESPACE_BEGIN
 
 /* The Blender socket remains the serialized authority for the per-light budget. */
 struct AtmosphereVolumeLightSampleContract {
-  static constexpr int default_value = 1;
+  static constexpr int default_value = 8;
   static constexpr int minimum = 1;
   static constexpr int maximum = 64;
 
