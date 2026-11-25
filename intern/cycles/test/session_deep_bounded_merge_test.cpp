@@ -760,6 +760,22 @@ TEST(DeepBoundedMerge, AtmospherePressureKeepsExtinctionContinuous)
   EXPECT_FLOAT_EQ(merged.rgb[0], 1.0f);
 }
 
+TEST(DeepBoundedMerge, AtmospherePressureKeepsNativeAbsorptionDepth)
+{
+  DeepBoundedRecord<true> input[2] = {};
+  static_cast<DeepBoundedRecord<false> &>(input[0]) = volume(2.0f, 0.0625f);
+  input[0].z_back = 4.0f;
+  input[0].object = DEEP_BOUNDED_NONSURFACE;
+  static_cast<DeepBoundedRecord<false> &>(input[1]) = volume(4.0f, 0.4375f);
+  MergeOutput<true> output;
+  const DeepBoundedMergePolicy policy{0, 0, 0, 0.001f};
+  ASSERT_EQ(deep_bounded_reduce_mature(input, 2u, output.planes(), 0, 1, 1, policy), 1u);
+  const auto merged = deep_bounded_load<true>(output.planes(), 0);
+  EXPECT_FLOAT_EQ(merged.z, 3.875f);
+  EXPECT_FLOAT_EQ(merged.z_back, merged.z);
+  EXPECT_FLOAT_EQ(merged.alpha, 0.5f);
+}
+
 }  // namespace
 
 namespace {
