@@ -20,18 +20,6 @@ ccl_device_inline float3 atmosphere_volume_medium_extinction(const float density
   return make_float3(density) + attenuation * (one_float3() - attenuation_color);
 }
 
-ccl_device_inline float3 atmosphere_volume_medium_transmittance(const float3 extinction,
-                                                                 const float distance)
-{
-  return exp(-extinction * distance);
-}
-
-ccl_device_inline float atmosphere_volume_medium_scalar_opacity(const float3 extinction,
-                                                                 const float distance)
-{
-  return 1.0f - expf(-average(extinction) * distance);
-}
-
 ccl_device_inline float atmosphere_volume_phase_basic(const float cos_theta,
                                                        const float anisotropy)
 {

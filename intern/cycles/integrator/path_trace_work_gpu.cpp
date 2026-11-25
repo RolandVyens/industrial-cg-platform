@@ -55,9 +55,16 @@ class DeepDispatchWall {
 };
 }  // namespace
 
+static bool use_atmosphere_camera_mix(const KernelAtmosphereVolume &atmosphere)
+{
+  return atmosphere.enabled && atmosphere.camera_visibility > 0.0f &&
+         atmosphere.camera_visibility < 1.0f;
+}
+
 static size_t estimate_single_state_size(const uint64_t kernel_features,
                                          const int volume_stack_size,
-                                         const bool use_shadow_color)
+                                         const bool use_shadow_color,
+                                         const bool use_atmosphere_camera_mix)
 {
   size_t state_size = 0;
 
@@ -90,6 +97,8 @@ static size_t estimate_single_state_size(const uint64_t kernel_features,
 
 #define KERNEL_STRUCT_ARRAY_MEMBER(parent_struct, type, name, feature) \
   state_size += (KernelFeatureRequest(feature).test(kernel_features)) ? sizeof(gpu_state_storage<type>::gpu_type) : 0;
+#define KERNEL_STRUCT_MEMBER_RUNTIME_ATMOSPHERE_CAMERA(parent_struct, type, name) \
+  state_size += use_atmosphere_camera_mix ? sizeof(gpu_state_storage<type>::gpu_type) : 0;
 #define KERNEL_STRUCT_MEMBER_RUNTIME_SHADOW_COLOR(parent_struct, type, name, feature) \
   state_size += shadow_state_unshadowed_throughput_is_needed(kernel_features, use_shadow_color) ? \
                     sizeof(gpu_state_storage<type>::gpu_type) : \
@@ -115,6 +124,7 @@ static size_t estimate_single_state_size(const uint64_t kernel_features,
 #undef KERNEL_STRUCT_MEMBER_PACKED
 #undef KERNEL_STRUCT_ARRAY_MEMBER
 #undef KERNEL_STRUCT_MEMBER_RUNTIME_SHADOW_COLOR
+#undef KERNEL_STRUCT_MEMBER_RUNTIME_ATMOSPHERE_CAMERA
 #undef KERNEL_STRUCT_END
 #undef KERNEL_STRUCT_END_ARRAY
 
@@ -1509,7 +1519,9 @@ void PathTraceWorkGPU::alloc_integrator_soa()
   const uint64_t kernel_features = device_scene_->data.kernel_features;
   const bool use_shadow_color = device_scene_->data.integrator.light_flags &
                                 KERNEL_INTEGRATOR_SHADOW_COLOR;
+  const bool use_camera_mix = use_atmosphere_camera_mix(device_scene_->data.atmosphere_volume);
   if (integrator_state_soa_kernel_features_ == kernel_features &&
+      integrator_state_soa_use_atmosphere_camera_mix_ == use_camera_mix &&
       integrator_state_soa_use_shadow_color_ == use_shadow_color &&
       integrator_state_soa_volume_stack_size_ == volume_stack_size)
   {
@@ -1519,6 +1531,7 @@ void PathTraceWorkGPU::alloc_integrator_soa()
   deep_bounded_uploaded_state_.reset();
   integrator_state_soa_kernel_features_ = kernel_features;
   integrator_state_soa_use_shadow_color_ = use_shadow_color;
+  integrator_state_soa_use_atmosphere_camera_mix_ = use_camera_mix;
   integrator_state_soa_volume_stack_size_ = volume_stack_size;
 
   /* Free existing state, before state size estimation which takes into account free memory. */
@@ -1527,7 +1540,7 @@ void PathTraceWorkGPU::alloc_integrator_soa()
   /* Determine the number of path states. Deferring this for as long as possible allows the
    * back-end to make better decisions about memory availability. */
   const size_t single_state_size = estimate_single_state_size(
-      kernel_features, integrator_state_soa_volume_stack_size_, use_shadow_color);
+      kernel_features, integrator_state_soa_volume_stack_size_, use_shadow_color, use_camera_mix);
 
   max_num_paths_ = queue_->num_concurrent_states(single_state_size);
 
@@ -1563,6 +1576,8 @@ void PathTraceWorkGPU::alloc_integrator_soa()
 #define KERNEL_STRUCT_MEMBER(parent_struct, type, name, feature) \
   KERNEL_STRUCT_MEMBER_IMPL( \
       parent_struct, type, name, KernelFeatureRequest(feature).test(kernel_features))
+#define KERNEL_STRUCT_MEMBER_RUNTIME_ATMOSPHERE_CAMERA(parent_struct, type, name) \
+  KERNEL_STRUCT_MEMBER_IMPL(parent_struct, type, name, use_camera_mix)
 #define KERNEL_STRUCT_MEMBER_RUNTIME_SHADOW_COLOR(parent_struct, type, name, feature) \
   KERNEL_STRUCT_MEMBER_IMPL( \
       parent_struct, \
@@ -1620,6 +1635,7 @@ void PathTraceWorkGPU::alloc_integrator_soa()
 #undef KERNEL_STRUCT_MEMBER
 #undef KERNEL_STRUCT_MEMBER_IMPL
 #undef KERNEL_STRUCT_MEMBER_RUNTIME_SHADOW_COLOR
+#undef KERNEL_STRUCT_MEMBER_RUNTIME_ATMOSPHERE_CAMERA
 #undef KERNEL_STRUCT_MEMBER_PACKED
 #undef KERNEL_STRUCT_ARRAY_MEMBER
 #undef KERNEL_STRUCT_END
@@ -2267,7 +2283,8 @@ int2 PathTraceWorkGPU::deep_bounded_camera_limits() const
   const size_t state_size = estimate_single_state_size(
       device_scene_->data.kernel_features,
       device_scene_->data.volume_stack_size,
-      device_scene_->data.integrator.light_flags & KERNEL_INTEGRATOR_SHADOW_COLOR);
+      device_scene_->data.integrator.light_flags & KERNEL_INTEGRATOR_SHADOW_COLOR,
+      use_atmosphere_camera_mix(device_scene_->data.atmosphere_volume));
   const int states = max_num_paths_ ? max_num_paths_ : queue_->num_concurrent_states(state_size);
   const int busy = min_num_active_main_paths_ ? min_num_active_main_paths_ :
                                                states / 4;

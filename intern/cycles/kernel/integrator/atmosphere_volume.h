@@ -18,11 +18,6 @@
 CCL_NAMESPACE_BEGIN
 
 /* External facade: caller-facing camera-segment orchestration only. */
-struct AtmosphereCameraSegment {
-  float3 throughput_scale;
-  float alpha;
-};
-
 /* Shared medium inputs for deterministic optics and camera-sampled scatter evaluation. */
 struct AtmosphereCameraMedium {
   float density;
@@ -81,42 +76,24 @@ ccl_device_inline bool atmosphere_volume_camera_medium(KernelGlobals kg,
          medium->camera_visibility > 0.0f;
 }
 
-ccl_device_inline AtmosphereCameraSegment atmosphere_volume_eval_camera_segment_optics(
-    const ccl_private AtmosphereCameraMedium *medium,
-    const float segment_length)
+struct AtmosphereCameraMix {
+  float3 fog;
+  float3 incoming;
+  float clear;
+};
+
+ccl_device_inline AtmosphereCameraMix atmosphere_volume_camera_mix(const float3 optical_depth,
+                                                                  const float camera_visibility)
 {
-  AtmosphereCameraSegment segment;
-  segment.throughput_scale = one_float3();
-  segment.alpha = 0.0f;
-
-  if (!(segment_length > 0.0f) || !isfinite_safe(segment_length)) {
-    return segment;
-  }
-
-  const float3 transmittance = atmosphere_volume_medium_transmittance(medium->extinction,
-                                                                       segment_length);
-
-  segment.throughput_scale = (1.0f - medium->camera_visibility) +
-                             medium->camera_visibility * transmittance;
-  segment.alpha = medium->camera_visibility * atmosphere_volume_medium_scalar_opacity(
-                                                  medium->extinction, segment_length);
-
-  return segment;
+  const float clear = 1.0f - camera_visibility;
+  const float3 fog = camera_visibility * exp(-optical_depth);
+  return {fog, clear + fog, clear};
 }
 
-ccl_device_inline AtmosphereCameraSegment atmosphere_volume_eval_camera_optical_depth(
-    const ccl_private AtmosphereCameraMedium *medium, const float3 optical_depth)
+ccl_device_inline float3 atmosphere_volume_camera_mix_transmittance(
+    const AtmosphereCameraMix mix, const float3 segment_transmittance)
 {
-  AtmosphereCameraSegment segment;
-  segment.throughput_scale = one_float3();
-  segment.alpha = 0.0f;
-
-  const float3 transmittance = exp(-max(optical_depth, zero_float3()));
-  segment.throughput_scale = (1.0f - medium->camera_visibility) +
-                             medium->camera_visibility * transmittance;
-  segment.alpha = medium->camera_visibility *
-                  (1.0f - expf(-average(max(optical_depth, zero_float3()))));
-  return segment;
+  return (mix.clear + mix.fog * segment_transmittance) / mix.incoming;
 }
 
 ccl_device_inline float atmosphere_volume_camera_segment_length(ConstIntegratorState state,
@@ -126,21 +103,20 @@ ccl_device_inline float atmosphere_volume_camera_segment_length(ConstIntegratorS
   return segment_end - segment_start;
 }
 
-ccl_device_inline AtmosphereCameraSegment atmosphere_volume_evaluate_camera_segment(
+ccl_device_inline float3 atmosphere_volume_evaluate_camera_optical_depth(
     KernelGlobals kg,
     IntegratorState state,
     const ccl_private AtmosphereCameraMedium *medium,
     const float segment_length)
 {
   if (kernel_data.atmosphere_volume.density_program_shader == SHADER_NONE) {
-    return atmosphere_volume_eval_camera_segment_optics(medium, segment_length);
+    return medium->extinction * segment_length;
   }
   const float3 ray_D = INTEGRATOR_STATE(state, ray, D);
   const float3 segment_P = INTEGRATOR_STATE(state, ray, P) +
                            ray_D * INTEGRATOR_STATE(state, ray, tmin);
-  const float3 optical_depth = atmosphere_volume_integrate_camera_optical_depth(
+  return atmosphere_volume_integrate_camera_optical_depth(
       kg, state, segment_P, ray_D, INTEGRATOR_STATE(state, ray, time), segment_length);
-  return atmosphere_volume_eval_camera_optical_depth(medium, optical_depth);
 }
 
 ccl_device_inline float3 atmosphere_volume_camera_transmittance(
@@ -154,8 +130,16 @@ ccl_device_inline float3 atmosphere_volume_camera_transmittance(
   {
     return one_float3();
   }
-  return atmosphere_volume_evaluate_camera_segment(kg, state, &medium, segment_length)
-      .throughput_scale;
+  const float3 optical_depth = atmosphere_volume_evaluate_camera_optical_depth(
+      kg, state, &medium, segment_length);
+  const float3 transmittance = exp(-optical_depth);
+  if (medium.camera_visibility == 1.0f) {
+    return transmittance;
+  }
+
+  const float3 prefix = INTEGRATOR_STATE(state, path, atmosphere_optical_depth);
+  return atmosphere_volume_camera_mix_transmittance(
+      atmosphere_volume_camera_mix(prefix, medium.camera_visibility), transmittance);
 }
 
 ccl_device_inline float3 atmosphere_volume_commit_camera_segment(
@@ -164,13 +148,39 @@ ccl_device_inline float3 atmosphere_volume_commit_camera_segment(
     ccl_global float *ccl_restrict render_buffer,
     const ccl_private AtmosphereCameraMedium *medium,
     const ccl_private AtmosphereCameraDensityIntegral *density_integral,
-    const AtmosphereCameraSegment segment,
+    const float3 optical_depth,
     const float segment_length)
 {
   const uint32_t path_flag = INTEGRATOR_STATE(state, path, flag);
   /* Catcher clones participate in the shadow ratio, while the original path owns the AOV. */
-  if (!(path_flag & PATH_RAY_SHADOW_CATCHER_PASS)) {
-    film_write_atmosphere_camera_contribution(kg, state, segment.alpha, render_buffer);
+  const bool write_alpha = kernel_data.film.pass_atmosphere != PASS_UNUSED &&
+                           !(path_flag & PATH_RAY_SHADOW_CATCHER_PASS);
+  const Spectrum throughput = INTEGRATOR_STATE(state, path, throughput);
+  float3 throughput_scale = exp(-optical_depth);
+  float3 scatter_weight = one_float3();
+  float alpha_weight = 0.0f;
+  if (medium->camera_visibility < 1.0f) {
+    /* Incoming throughput already includes the clear/fog mixture of the preceding segments.
+     * Divide it out before applying the continued mixture or adding new fog scatter. */
+    const float3 prefix = INTEGRATOR_STATE(state, path, atmosphere_optical_depth);
+    const AtmosphereCameraMix mix = atmosphere_volume_camera_mix(prefix,
+                                                                 medium->camera_visibility);
+    throughput_scale = atmosphere_volume_camera_mix_transmittance(mix, throughput_scale);
+    scatter_weight = mix.fog / mix.incoming;
+    if (write_alpha) {
+      const Spectrum clear_throughput = safe_divide_color(throughput,
+                                                         rgb_to_spectrum(mix.incoming));
+      alpha_weight = average(clear_throughput) * medium->camera_visibility *
+                     expf(-average(prefix));
+    }
+    INTEGRATOR_STATE_WRITE(state, path, atmosphere_optical_depth) = prefix + optical_depth;
+  }
+  else if (write_alpha) {
+    alpha_weight = average(throughput);
+  }
+  if (write_alpha) {
+    const float alpha = alpha_weight * (1.0f - expf(-average(optical_depth)));
+    film_write_atmosphere_camera_contribution(kg, state, alpha, render_buffer);
   }
   atmosphere_volume_enqueue_delivery_scatter(kg,
                                               state,
@@ -179,13 +189,14 @@ ccl_device_inline float3 atmosphere_volume_commit_camera_segment(
                                               medium->density,
                                               medium->extinction,
                                               medium->scatter_color,
-                                              medium->camera_visibility,
+                                              scatter_weight,
                                               density_integral,
                                               (uint)INTEGRATOR_STATE(state, path, sample));
 
   /* Camera scattering starts with the incoming throughput. Attenuate Beauty after enqueueing. */
-  INTEGRATOR_STATE_WRITE(state, path, throughput) *= rgb_to_spectrum(segment.throughput_scale);
-  return segment.throughput_scale;
+  INTEGRATOR_STATE_WRITE(state, path, throughput) = throughput *
+                                                  rgb_to_spectrum(throughput_scale);
+  return throughput_scale;
 }
 
 /* Keep the procedural workspace out of the uniform fog path. All camera-distance samples in
@@ -208,10 +219,10 @@ ccl_device_noinline float3 atmosphere_volume_process_procedural_camera_segment(
                                            INTEGRATOR_STATE(state, ray, time),
                                            segment_length,
                                            &integral);
-  const AtmosphereCameraSegment segment = atmosphere_volume_eval_camera_optical_depth(
-      medium, atmosphere_volume_camera_optical_depth(kg, &integral, segment_length));
+  const float3 optical_depth = atmosphere_volume_camera_optical_depth(
+      kg, &integral, segment_length);
   return atmosphere_volume_commit_camera_segment(
-      kg, state, render_buffer, medium, &integral, segment, segment_length);
+      kg, state, render_buffer, medium, &integral, optical_depth, segment_length);
 }
 
 ccl_device_inline float3 atmosphere_volume_process_camera_segment(
@@ -232,10 +243,8 @@ ccl_device_inline float3 atmosphere_volume_process_camera_segment(
     return atmosphere_volume_process_procedural_camera_segment(
         kg, state, render_buffer, &medium, segment_length);
   }
-  const AtmosphereCameraSegment segment = atmosphere_volume_eval_camera_segment_optics(
-      &medium, segment_length);
   return atmosphere_volume_commit_camera_segment(
-      kg, state, render_buffer, &medium, nullptr, segment, segment_length);
+      kg, state, render_buffer, &medium, nullptr, medium.extinction * segment_length, segment_length);
 }
 
 CCL_NAMESPACE_END

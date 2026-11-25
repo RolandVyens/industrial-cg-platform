@@ -178,6 +178,7 @@ class PathTraceWorkGPU : public PathTraceWork {
   vector<unique_ptr<device_memory>> integrator_state_soa_;
   uint64_t integrator_state_soa_kernel_features_;
   bool integrator_state_soa_use_shadow_color_ = false;
+  bool integrator_state_soa_use_atmosphere_camera_mix_ = false;
   int integrator_state_soa_volume_stack_size_ = 0;
   /* Keep track of number of queued kernels. */
   device_vector<IntegratorQueueCounter> integrator_queue_counter_;

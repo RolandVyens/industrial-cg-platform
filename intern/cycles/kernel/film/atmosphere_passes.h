@@ -23,10 +23,8 @@ ccl_device_inline void film_write_atmosphere_camera_contribution(
   }
 
   ccl_global float *buffer = film_pass_pixel_render_buffer(kg, state, render_buffer);
-  const Spectrum throughput = INTEGRATOR_STATE(state, path, throughput);
   /* The standalone pass is normalized by Film's regular camera sample count. */
-  film_write_pass_float(buffer + kernel_data.film.pass_atmosphere + 3,
-                        average(throughput) * alpha);
+  film_write_pass_float(buffer + kernel_data.film.pass_atmosphere + 3, alpha);
 #else
   (void)kg;
   (void)state;

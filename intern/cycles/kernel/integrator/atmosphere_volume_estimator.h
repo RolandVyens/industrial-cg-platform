@@ -22,7 +22,6 @@ struct AtmosphereLightVolumeContext {
   float density;
   float3 extinction;
   float3 scatter_color;
-  float camera_visibility;
   float anisotropy;
   float3 ray_P;
   float3 ray_D;
@@ -39,15 +38,13 @@ atmosphere_volume_make_light_volume_context(KernelGlobals kg,
                                             const float segment_length,
                                             const float density,
                                             const float3 extinction,
-                                            const float3 scatter_color,
-                                            const float camera_visibility)
+                                            const float3 scatter_color)
 {
   AtmosphereLightVolumeContext ctx;
   ctx.segment_length = segment_length;
   ctx.density = density;
   ctx.extinction = extinction;
   ctx.scatter_color = scatter_color;
-  ctx.camera_visibility = camera_visibility;
   ctx.anisotropy = kernel_data.atmosphere_volume.anisotropy;
   ctx.ray_D = INTEGRATOR_STATE(state, ray, D);
   ctx.ray_P = INTEGRATOR_STATE(state, ray, P) + ctx.ray_D *
@@ -171,7 +168,7 @@ ccl_device_inline AtmosphereProductDomainNode atmosphere_volume_eval_product_dom
   }
   const float cos_theta = clamp(dot(ctx->ray_D, source.light_sample.D), -1.0f, 1.0f);
   const float phase = atmosphere_volume_phase_basic(cos_theta, ctx->anisotropy);
-  const float product_weight = safe_divide(ctx->camera_visibility * density, distance_pdf);
+  const float product_weight = safe_divide(density, distance_pdf);
   node.scatter = scatter_color * source.pre_emission_radiance * camera_transmittance *
                  light_transmittance * (phase * product_weight);
   node.light_sample = source.light_sample;
@@ -189,7 +186,7 @@ ccl_device_noinline void atmosphere_volume_enqueue_delivery_scatter(KernelGlobal
                                                                     const float density,
                                                                     const float3 extinction,
                                                                     const float3 scatter_color,
-                                                                    const float camera_visibility,
+                                                                    const float3 scatter_weight,
                                                                     const ccl_private
                                                                         AtmosphereCameraDensityIntegral
                                                                             *density_integral,
@@ -199,7 +196,7 @@ ccl_device_noinline void atmosphere_volume_enqueue_delivery_scatter(KernelGlobal
                                    SHADER_NONE;
   if (!(kernel_data.integrator.use_direct_light && (density > 0.0f || has_density_program) &&
         (reduce_max(extinction) > 0.0f || has_density_program) && segment_length > 0.0f &&
-        camera_visibility > 0.0f))
+        reduce_max(scatter_weight) > 0.0f))
   {
     return;
   }
@@ -210,7 +207,7 @@ ccl_device_noinline void atmosphere_volume_enqueue_delivery_scatter(KernelGlobal
   }
 
   const AtmosphereLightVolumeContext ctx = atmosphere_volume_make_light_volume_context(
-      kg, state, segment_length, density, extinction, scatter_color, camera_visibility);
+      kg, state, segment_length, density, extinction, scatter_color);
   /* Evaluate the local emitters whose support overlaps this camera segment before choosing
    * visibility work. Conditional on these samples, the selected node is an unbiased estimator
    * of their visible sum. Only one shadow path is enqueued. */
@@ -284,7 +281,9 @@ ccl_device_noinline void atmosphere_volume_enqueue_delivery_scatter(KernelGlobal
   }
 
   if (selected_weight > 0.0f && isfinite_safe(weight_sum)) {
-    const float3 scatter = (selected.scatter / selected_weight) * (weight_sum / node_count);
+    /* This segment's camera mixture is shared by every candidate. Apply it after selection. */
+    const float3 scatter = (selected.scatter / selected_weight) *
+                           (weight_sum / node_count) * scatter_weight;
     atmosphere_volume_enqueue_visibility(kg,
                                          state,
                                          render_buffer,

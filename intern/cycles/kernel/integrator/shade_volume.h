@@ -4323,19 +4323,24 @@ volume_integrate_event(KernelGlobals kg,
   if (atmosphere_volume_camera_segment_enabled(kg, state)) {
     /* Endpoint shading handles rays that transmit through the local volume. A scatter turns the
      * camera ray inside the volume, so only that scattering path must finish here. */
-    float3 indirect_transmittance = one_float3();
+    const bool shared_scatter = result.direct_scatter && result.indirect_scatter &&
+                                result.direct_t == result.indirect_t;
+    float3 direct_transmittance = one_float3();
+    if (result.direct_scatter && !shared_scatter) {
+      /* The direct estimate needs the prefix before the continuing ray commits its segment. */
+      direct_transmittance = atmosphere_volume_camera_transmittance(
+          kg, state, result.direct_t - ray->tmin);
+    }
     if (result.indirect_scatter) {
-      indirect_transmittance = atmosphere_volume_process_camera_segment(
+      const float3 transmittance = atmosphere_volume_process_camera_segment(
           kg, state, render_buffer, result.indirect_t - ray->tmin);
-      result.indirect_throughput *= rgb_to_spectrum(indirect_transmittance);
+      result.indirect_throughput *= rgb_to_spectrum(transmittance);
+      if (shared_scatter) {
+        direct_transmittance = transmittance;
+      }
     }
     if (result.direct_scatter) {
-      const float3 transmittance = (result.indirect_scatter &&
-                                    result.direct_t == result.indirect_t) ?
-                                       indirect_transmittance :
-                                       atmosphere_volume_camera_transmittance(
-                                           kg, state, result.direct_t - ray->tmin);
-      result.direct_throughput *= rgb_to_spectrum(transmittance);
+      result.direct_throughput *= rgb_to_spectrum(direct_transmittance);
     }
   }
 
