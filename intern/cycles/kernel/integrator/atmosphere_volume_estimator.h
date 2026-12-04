@@ -62,7 +62,9 @@ struct AtmosphereProductDomainNode {
   LightSample light_sample;
   float3 P;
   float3 scatter;
-#if __DEEP_BOUNDED_POLICY__ == 3
+/* CPU policy variants share implicit copy COMDATs, so their record layout must agree.
+   * GPU policy modules stay independent and keep their existing live storage. */
+#if !defined(__KERNEL_GPU__) || __DEEP_BOUNDED_POLICY__ == 3
   float camera_distance;
 #endif
   bool is_constant_light_shader;
@@ -177,7 +179,7 @@ ccl_device_inline AtmosphereProductDomainNode atmosphere_volume_eval_product_dom
                  light_transmittance * (phase * product_weight);
   node.light_sample = source.light_sample;
   node.P = P;
-#if __DEEP_BOUNDED_POLICY__ == 3
+#if !defined(__KERNEL_GPU__) || __DEEP_BOUNDED_POLICY__ == 3
   node.camera_distance = distance;
 #endif
   node.is_constant_light_shader = source.is_constant_light_shader;
