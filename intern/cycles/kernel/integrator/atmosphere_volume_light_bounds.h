@@ -90,7 +90,7 @@ ccl_device_inline AtmosphereLightIterator atmosphere_light_iterator(KernelGlobal
 {
   AtmosphereLightIterator iterator;
   if (num_lights >= 32) {
-    iterator.table = kernel_data_fetch(lights, 0).atmosphere_bounds_offset;
+    iterator.table = kernel_data.integrator.atmosphere_bounds_offset;
   }
   if (iterator.table != 0) {
     const bool remapped = iterator.table < 0;

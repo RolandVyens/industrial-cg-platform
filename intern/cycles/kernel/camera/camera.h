@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "kernel/geom/object.h"
 #include "kernel/globals.h"
 
 #include "kernel/camera/projection.h"
@@ -94,7 +95,8 @@ ccl_device Spectrum camera_sample_perspective(KernelGlobals kg,
     transform_motion_array_interpolate(&cameratoworld,
                                        kernel_data_array(camera_motion),
                                        kernel_data.cam.num_motion_steps,
-                                       ray->time);
+                                       ray->time,
+                                       motion_use_linear_quaternion());
   }
 
   P = transform_point(&cameratoworld, P);
@@ -213,7 +215,8 @@ ccl_device Spectrum camera_sample_orthographic(KernelGlobals kg,
     transform_motion_array_interpolate(&cameratoworld,
                                        kernel_data_array(camera_motion),
                                        kernel_data.cam.num_motion_steps,
-                                       ray->time);
+                                       ray->time,
+                                       motion_use_linear_quaternion());
   }
 
   ray->P = transform_point(&cameratoworld, P);
@@ -256,8 +259,11 @@ ccl_device_inline void camera_sample_to_ray(ccl_constant KernelCamera *cam,
   Transform cameratoworld = cam->cameratoworld;
 
   if (cam->num_motion_steps) {
-    transform_motion_array_interpolate(
-        &cameratoworld, cam_motion, cam->num_motion_steps, ray->time);
+    transform_motion_array_interpolate(&cameratoworld,
+                                       cam_motion,
+                                       cam->num_motion_steps,
+                                       ray->time,
+                                       motion_use_linear_quaternion());
   }
 
   /* Stereo transform */
@@ -478,7 +484,10 @@ ccl_device_inline Spectrum camera_sample(KernelGlobals kg,
      * effect in use but rolling shutter duration is set to 0.0.
      */
     const int shutter_table_offset = kernel_data.cam.shutter_table_offset;
-    ray->time = lookup_table_read(kg, time, shutter_table_offset, SHUTTER_TABLE_SIZE);
+    /* A missing shutter table represents a uniform exposure, including both endpoints. */
+    ray->time = shutter_table_offset < 0 ?
+                    time :
+                    lookup_table_read(kg, time, shutter_table_offset, SHUTTER_TABLE_SIZE);
     /* TODO(sergey): Currently single rolling shutter effect type only
      * where scan-lines are acquired from top to bottom and whole scan-line
      * is acquired at once (no delay in acquisition happens between pixels

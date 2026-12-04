@@ -13,7 +13,7 @@
 CCL_NAMESPACE_BEGIN
 
 ccl_device_inline float2 sun_light_uv(KernelGlobals kg,
-                                      const ccl_global KernelLight *klight,
+                                      const ccl_private LightParams *klight,
                                       const float3 D)
 {
   /* Map direction (x, y, z) to disk [-0.5, 0.5]^2:
@@ -31,7 +31,7 @@ ccl_device_inline float2 sun_light_uv(KernelGlobals kg,
   return make_float2(v_ + 0.5f, -u_ - v_);
 }
 
-ccl_device_inline bool sun_light_sample(const ccl_global KernelLight *klight,
+ccl_device_inline bool sun_light_sample(const ccl_private LightParams *klight,
                                         const float2 rand,
                                         ccl_private LightSample *ls)
 {
@@ -49,16 +49,16 @@ ccl_device_inline bool sun_light_sample(const ccl_global KernelLight *klight,
 }
 
 /* Special intersection check.
- * Returns true if the sun_light_eval_from_intersection() for this light would return true.
+ * Returns true if the sun_light_eval_from_parameters() for this light would return true.
  *
  * The intersection parameters t, u, v are optimized for the shadow ray towards a dedicated light:
  * u = v = 0, t = FLT_MAX.
  */
-ccl_device bool sun_light_intersect(const ccl_global KernelLight *klight,
+ccl_device bool sun_light_intersect(const ccl_private LightParams *klight,
                                     const ccl_private Ray *ccl_restrict ray,
                                     ccl_private float *t)
 {
-  kernel_assert(klight->type == LIGHT_SUN);
+  kernel_assert(klight->source->type == LIGHT_SUN);
 
   if (klight->sun.angle == 0.0f) {
     return false;
@@ -73,8 +73,8 @@ ccl_device bool sun_light_intersect(const ccl_global KernelLight *klight,
   return true;
 }
 
-ccl_device LightEval sun_light_eval_from_intersection(const ccl_global KernelLight *klight,
-                                                      const float3 ray_D)
+ccl_device LightEval sun_light_eval_from_parameters(const ccl_private LightParams *klight,
+                                                    const float3 ray_D)
 {
   if (klight->sun.angle == 0.0f) {
     return LightEval{};
@@ -117,6 +117,16 @@ ccl_device_forceinline bool sun_light_tree_parameters(const float3 centroid,
   point_to_centroid = -centroid;
 
   return true;
+}
+
+ccl_device_inline LightEval sun_light_eval_from_intersection(KernelGlobals kg,
+                                                             const ccl_global KernelLight *source,
+                                                             const float3 ray_D,
+                                                             const float time)
+{
+  LightParams params;
+  light_prepare(kg, source, time, &params);
+  return params.valid ? sun_light_eval_from_parameters(&params, ray_D) : LightEval{};
 }
 
 CCL_NAMESPACE_END

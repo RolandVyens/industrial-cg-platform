@@ -248,6 +248,8 @@ set(SRC_KERNEL_LIGHT_HEADERS
   light/common.h
   light/distribution.h
   light/light.h
+  light/motion.h
+  light/params.h
   light/point.h
   light/sample.h
   light/spot.h

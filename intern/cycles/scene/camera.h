@@ -152,6 +152,7 @@ class Camera : public Node {
 
   /* motion */
   NODE_SOCKET_API_ARRAY(array<Transform>, motion)
+  NODE_SOCKET_API(float3, motion_pivot)
   NODE_SOCKET_API(bool, use_perspective_motion)
   NODE_SOCKET_API(float, fov_pre)
   NODE_SOCKET_API(float, fov_post)
@@ -206,11 +207,11 @@ class Camera : public Node {
 
   void compute_auto_viewplane();
 
-  void update(Scene *scene);
+  [[nodiscard]] bool update(Scene *scene);
 
   void update_interactive_motion();
 
-  void device_update(Device *device, DeviceScene *dscene, Scene *scene);
+  [[nodiscard]] bool device_update(Device *device, DeviceScene *dscene, Scene *scene);
   void device_update_volume(Device *device, DeviceScene *dscene, Scene *scene);
   void device_free(Device *device, DeviceScene *dscene, Scene *scene);
 

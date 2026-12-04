@@ -67,7 +67,7 @@ light_sample_shader_eval_forward(KernelGlobals kg,
     const float3 P = (t == FLT_MAX) ? -ray_D : ray_P + ray_D * t;
     float3 Ng = zero_float3();
     float2 uv = zero_float2();
-    light_normal_uv_from_position(kg, klight, P, ray_D, Ng, uv);
+    light_normal_uv_from_position(kg, klight, P, ray_D, time, Ng, uv);
 
     shader_setup_from_sample(kg,
                              emission_sd,
@@ -382,7 +382,7 @@ ccl_device_inline bool light_sample_from_volume_segment(KernelGlobals kg,
 
 #ifdef __LIGHT_TREE__
   if (kernel_data.integrator.use_light_tree) {
-    if (!light_tree_sample<true>(kg, rand.z, P, D, t, object_receiver, shader_flags, ls)) {
+    if (!light_tree_sample<true>(kg, rand.z, P, D, t, time, object_receiver, shader_flags, ls)) {
       return false;
     }
   }
@@ -413,7 +413,8 @@ ccl_device bool light_sample_from_position(KernelGlobals kg,
   /* Randomly select a light. */
 #ifdef __LIGHT_TREE__
   if (kernel_data.integrator.use_light_tree) {
-    if (!light_tree_sample<false>(kg, rand.z, P, N, 0.0f, object_receiver, shader_flags, ls)) {
+    if (!light_tree_sample<false>(kg, rand.z, P, N, 0.0f, time, object_receiver, shader_flags, ls))
+    {
       return false;
     }
   }
@@ -432,22 +433,28 @@ ccl_device bool light_sample_from_position(KernelGlobals kg,
 
 /* Update light sample with new shading point position for MNEE. The position on the light is fixed
  * except for directional light. */
-ccl_device_forceinline void light_sample_update(KernelGlobals kg,
+ccl_device_forceinline bool light_sample_update(KernelGlobals kg,
                                                 ccl_private LightSample *ls,
                                                 const float3 P,
                                                 const float3 N,
+                                                const float time,
                                                 const uint32_t path_flag)
 {
   const ccl_global KernelLight *klight = &kernel_data_fetch(lights, ls->prim);
 
+  LightParams params;
+  light_prepare(kg, klight, time, &params);
+  if (!params.valid)
+    return false;
+
   if (ls->type == LIGHT_POINT) {
-    point_light_mnee_sample_update(klight, ls, P, N, path_flag);
+    point_light_mnee_sample_update(&params, ls, P, N, path_flag);
   }
   else if (ls->type == LIGHT_SPOT) {
-    spot_light_mnee_sample_update(kg, klight, ls, P, N, path_flag);
+    spot_light_mnee_sample_update(kg, &params, ls, P, N, path_flag);
   }
   else if (ls->type == LIGHT_AREA) {
-    area_light_mnee_sample_update(klight, ls, P);
+    area_light_mnee_sample_update(&params, ls, P);
   }
   else {
     /* Keep previous values. */
@@ -455,6 +462,7 @@ ccl_device_forceinline void light_sample_update(KernelGlobals kg,
 
   /* Re-apply already computed selection pdf. */
   ls->pdf *= ls->pdf_selection;
+  return ls->pdf > 0.0f;
 }
 
 /* Forward sampling.
@@ -503,6 +511,7 @@ ccl_device_inline float light_sample_mis_weight_forward_surface(
                           ray_P,
                           N,
                           dt,
+                          INTEGRATOR_STATE(state, ray, time),
                           path_visibility,
                           path_flag,
                           sd->object,
@@ -543,6 +552,7 @@ ccl_device_inline float light_sample_mis_weight_forward_lamp(
                           P,
                           N,
                           dt,
+                          INTEGRATOR_STATE(state, ray, time),
                           path_visibility,
                           path_flag,
                           0,
@@ -598,6 +608,7 @@ ccl_device_inline float light_sample_mis_weight_forward_background(
                           ray_P,
                           N,
                           dt,
+                          INTEGRATOR_STATE(state, ray, time),
                           path_visibility,
                           path_flag,
                           0,

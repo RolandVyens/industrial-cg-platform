@@ -281,7 +281,10 @@ void Scene::device_update(Device *device_, Progress &progress)
 
   /* Camera will be used by adaptive subdivision, so do early. */
   progress.set_status("Updating Camera");
-  camera->device_update(device, &dscene, this);
+  if (!camera->device_update(device, &dscene, this)) {
+    progress.set_error("Invalid camera motion transform");
+    return;
+  }
 
   if (progress.get_cancel() || device->have_error()) {
     return;
@@ -663,7 +666,10 @@ bool Scene::update_camera_resolution(Progress &progress, int width, int height)
   bool update_data = false;
 
   if (camera->set_screen_size(width, height)) {
-    camera->device_update(device, &dscene, this);
+    if (!camera->device_update(device, &dscene, this)) {
+      progress.set_error("Invalid camera motion transform");
+      return false;
+    }
     update_data = true;
   }
 
@@ -858,7 +864,12 @@ bool Scene::use_light_mis() const
     }
 
     const Light *light = static_cast<const Light *>(object->get_geometry());
-    if (light->get_is_enabled() && light->get_use_mis() && light->is_traceable()) {
+    const bool traceable = object->light_motion && object->light_motion->prepared ?
+                               object->light_motion->can_bsdf_hit :
+                               light->is_traceable();
+    if (!light->is_distant_light() && light_is_enabled(object) && light->get_use_mis() &&
+        traceable)
+    {
       return true;
     }
   }

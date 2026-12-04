@@ -1404,7 +1404,7 @@ class CYCLES_OBJECT_PT_motion_blur(CyclesButtonsPanel, Panel):
         ob = context.object
         if CyclesButtonsPanel.poll(context) and ob:
             if ob.type in {'MESH', 'CURVE', 'CURVE', 'SURFACE', 'FONT',
-                           'META', 'CAMERA', 'CURVES', 'POINTCLOUD', 'VOLUME'}:
+                           'META', 'CAMERA', 'LIGHT', 'CURVES', 'POINTCLOUD', 'VOLUME'}:
                 return True
             if ob.instance_type == 'COLLECTION' and ob.instance_collection:
                 return True
@@ -1438,7 +1438,7 @@ class CYCLES_OBJECT_PT_motion_blur(CyclesButtonsPanel, Panel):
 
         col = layout.column()
         col.prop(cob, "motion_steps", text="Steps")
-        if ob.type != 'CAMERA':
+        if ob.type not in {'CAMERA', 'LIGHT'}:
             col.prop(cob, "use_deform_motion", text="Deformation")
 
 

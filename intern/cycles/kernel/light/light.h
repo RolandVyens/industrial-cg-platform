@@ -85,6 +85,7 @@ ccl_device_inline bool light_sample(KernelGlobals kg,
                                     const float2 rand,
                                     const float3 P,
                                     const float3 N,
+                                    const float time,
                                     const int shader_flags,
                                     const uint32_t path_flag,
                                     ccl_private LightSample *ls)
@@ -97,8 +98,14 @@ ccl_device_inline bool light_sample(KernelGlobals kg,
   }
 
   const LightType type = (LightType)klight->type;
+  LightParams params;
+  light_prepare(kg, klight, time, &params, false, sample_spot_disk_spread);
+  if (!params.valid)
+    return false;
   ls->type = type;
   ls->shader = klight->shader_id;
+  if ((type == LIGHT_POINT || type == LIGHT_SPOT) && params.spot.radius == 0.0f)
+    ls->shader &= ~SHADER_USE_MIS;
   ls->object = klight->object_id;
   ls->prim = lamp;
   ls->group = object_lightgroup(kg, ls->object);
@@ -117,7 +124,7 @@ ccl_device_inline bool light_sample(KernelGlobals kg,
   }
 
   if (type == LIGHT_SUN) {
-    if (!sun_light_sample(klight, rand, ls)) {
+    if (!sun_light_sample(&params, rand, ls)) {
       return false;
     }
   }
@@ -133,18 +140,19 @@ ccl_device_inline bool light_sample(KernelGlobals kg,
   }
   else if (type == LIGHT_SPOT) {
     if (!spot_light_sample<in_volume_segment, sample_spot_disk_spread>(
-            kg, klight, rand, P, N, shader_flags, ls)) {
+            kg, &params, rand, P, N, shader_flags, ls))
+    {
       return false;
     }
   }
   else if (type == LIGHT_POINT) {
-    if (!point_light_sample(klight, rand, P, N, shader_flags, ls)) {
+    if (!point_light_sample(&params, rand, P, N, shader_flags, ls)) {
       return false;
     }
   }
   else {
     /* area light */
-    if (!area_light_sample<in_volume_segment>(klight, rand, P, ls)) {
+    if (!area_light_sample<in_volume_segment>(&params, rand, P, ls)) {
       return false;
     }
   }
@@ -217,7 +225,8 @@ ccl_device bool light_sample(KernelGlobals kg,
       return false;
     }
 
-    if (!light_sample<in_volume_segment>(kg, light, rand, P, N, shader_flags, path_flag, ls)) {
+    if (!light_sample<in_volume_segment>(kg, light, rand, P, N, time, shader_flags, path_flag, ls))
+    {
       return false;
     }
   }
@@ -306,28 +315,33 @@ ccl_device_forceinline int lights_intersect_impl(KernelGlobals kg,
 #endif
 
     const LightType type = (LightType)klight->type;
+    if (type == LIGHT_BACKGROUND || (type == LIGHT_SUN && (is_main_path || ray->tmax != FLT_MAX)))
+    {
+      continue;
+    }
+    LightParams params;
+    light_prepare(kg, klight, ray->time, &params, true);
+    if (!params.valid)
+      continue;
     float t = 0.0f;
 
     if (type == LIGHT_SPOT) {
-      if (!spot_light_intersect(klight, ray, &t)) {
+      if (!spot_light_intersect(&params, ray, &t)) {
         continue;
       }
     }
     else if (type == LIGHT_POINT) {
-      if (!point_light_intersect(klight, ray, &t)) {
+      if (!point_light_intersect(&params, ray, &t)) {
         continue;
       }
     }
     else if (type == LIGHT_AREA) {
-      if (!area_light_intersect(klight, ray, &t)) {
+      if (!area_light_intersect(&params, ray, &t)) {
         continue;
       }
     }
     else if (type == LIGHT_SUN) {
-      if (is_main_path || ray->tmax != FLT_MAX) {
-        continue;
-      }
-      if (!sun_light_intersect(klight, ray, &t)) {
+      if (!sun_light_intersect(&params, ray, &t)) {
         continue;
       }
     }
@@ -440,19 +454,24 @@ light_eval_from_intersection(KernelGlobals kg,
                              const float3 ray_P,
                              const float3 ray_D,
                              const float3 N,
-                             const uint32_t path_flag)
+                             const uint32_t path_flag,
+                             const float time)
 {
   const ccl_global KernelLight *klight = &kernel_data_fetch(lights, isect->prim);
   const LightType type = (LightType)klight->type;
+  LightParams params;
+  light_prepare(kg, klight, time, &params);
+  if (!params.valid)
+    return LightEval{};
 
   if (type == LIGHT_SPOT) {
-    return spot_light_eval_from_intersection(kg, klight, ray_P, ray_D, isect->t, N, path_flag);
+    return spot_light_eval_from_intersection(kg, &params, ray_P, ray_D, isect->t, N, path_flag);
   }
   if (type == LIGHT_POINT) {
-    return point_light_eval_from_intersection(klight, ray_P, ray_D, isect->t, N, path_flag);
+    return point_light_eval_from_intersection(&params, ray_P, ray_D, isect->t, N, path_flag);
   }
   if (type == LIGHT_AREA) {
-    return area_light_eval_from_intersection(klight, ray_P, ray_D, isect->t);
+    return area_light_eval_from_intersection(&params, ray_P, ray_D, isect->t);
   }
 
   kernel_assert(!"Invalid lamp type in light_eval_from_intersection");
@@ -461,13 +480,22 @@ light_eval_from_intersection(KernelGlobals kg,
 
 /* Get light coordinates from position on light. */
 ccl_device void light_normal_uv_from_position(KernelGlobals kg,
-                                              const ccl_global KernelLight *klight,
+                                              const ccl_global KernelLight *source,
                                               const float3 P,
                                               const float3 D,
+                                              const float time,
                                               ccl_private float3 &Ng,
                                               ccl_private float2 &uv)
 {
-  const LightType type = (LightType)klight->type;
+  const LightType type = (LightType)source->type;
+  LightParams params;
+  light_prepare(kg, source, time, &params, true);
+  const ccl_private LightParams *klight = &params;
+  if (!params.valid) {
+    Ng = zero_float3();
+    uv = zero_float2();
+    return;
+  }
 
   if (type == LIGHT_SPOT) {
     Ng = (klight->spot.is_sphere) ? normalize(P - klight->co) : -D;

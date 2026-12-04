@@ -7,6 +7,10 @@
 #include "blender/sync.h"
 #include "blender/util.h"
 
+#include "device/device.h"
+
+#include <cmath>
+
 #include "scene/camera.h"
 #include "scene/integrator.h"
 #include "scene/light.h"
@@ -22,6 +26,10 @@
 #include "util/log.h"
 #include "util/task.h"
 
+#include "ANIM_action.hh"
+#include "ANIM_action_iterators.hh"
+#include "DNA_anim_types.h"
+
 #include "BKE_duplilist.hh"
 #include "BKE_layer.hh"
 #include "BKE_material.hh"
@@ -36,6 +44,130 @@ using blender::Object;
 CCL_NAMESPACE_BEGIN
 
 /* Utilities */
+
+static bool device_supports_motion_pivot(const DeviceInfo &info)
+{
+  if (info.type == DEVICE_MULTI) {
+    return std::all_of(
+        info.multi_devices.begin(), info.multi_devices.end(), device_supports_motion_pivot);
+  }
+  return info.type == DEVICE_CPU || info.type == DEVICE_CUDA || info.type == DEVICE_OPTIX;
+}
+
+static bool has_independent_transform(const blender::Object &object)
+{
+  if (!object.constraints.is_empty() || object.rigidbody_object) {
+    return true;
+  }
+  if (!object.adt) {
+    return false;
+  }
+  /* Custom properties, visibility and animated modifier inputs can share an action
+   * with transform channels. Inspect this object's slot, including drivers and NLA. */
+  const auto affects_transform = [](const blender::FCurve &curve) {
+    if (curve.flag & blender::FCURVE_MUTED) {
+      return false;
+    }
+    const blender::StringRefNull path = curve.rna_path();
+    return path == "location" || path == "scale" || path == "dimensions" ||
+           path.startswith("rotation_") || path.startswith("delta_") || path.startswith("matrix_");
+  };
+  for (const blender::FCurve &driver : object.adt->drivers) {
+    if (affects_transform(driver)) {
+      return true;
+    }
+  }
+  return !blender::animrig::foreach_action_slot_use(
+      object.id, [&](blender::animrig::Action &action, blender::animrig::slot_handle_t slot) {
+        for (const blender::FCurve *curve :
+             blender::animrig::fcurves_for_action_slot(action, slot)) {
+          if (affects_transform(*curve)) {
+            return false;
+          }
+        }
+        return true;
+      });
+}
+
+/* Express the rigid mount's rotation center in local geometry (or camera) coordinates.
+ * Stop at the first independently driven ancestor; it provides the world-space pivot.
+ * Children with their own animation or constraints keep their evaluated world samples. */
+static float3 rigid_mount_pivot(const Scene *scene,
+                                const blender::Object &child,
+                                const Transform &tfm,
+                                const bool instance_mount = false)
+{
+  const blender::Object *anchor = &child;
+  while (anchor->parent && anchor->partype == blender::PAROBJECT &&
+         !has_independent_transform(*anchor))
+  {
+    anchor = anchor->parent;
+  }
+  if ((!instance_mount && anchor == &child) || !device_supports_motion_pivot(scene->device->info))
+  {
+    return zero_float3();
+  }
+  Transform mount;
+  float3 world_pivot = zero_float3();
+  if (!instance_mount && child.type != blender::OB_CAMERA) {
+    /* Recover the fixed local mount without inverting a potentially singular
+     * animated parent world matrix. */
+    mount = transform_identity();
+    for (const blender::Object *member = &child; member != anchor; member = member->parent) {
+      float local[4][4];
+      blender::BKE_object_to_mat4(member, local);
+      mount = get_transform(blender::float4x4(member->parentinv)) *
+              get_transform(blender::float4x4(local)) * mount;
+    }
+  }
+  else {
+    /* Cycles camera axes/scale differ from the Blender object local basis. */
+    mount = tfm;
+    const Transform parent = get_transform(anchor->object_to_world());
+    world_pivot = transform_get_translation(&parent);
+  }
+  /* A singular fixed mount cannot encode every off-axis pivot in local
+   * coordinates. Keep evaluated world keys rather than regularizing its inverse. */
+  const float3 x = transform_get_column(&mount, 0);
+  const float3 y = transform_get_column(&mount, 1);
+  const float3 z = transform_get_column(&mount, 2);
+  const double determinant = double(x.x) * (double(y.y) * z.z - double(y.z) * z.y) +
+                             double(x.y) * (double(y.z) * z.x - double(y.x) * z.z) +
+                             double(x.z) * (double(y.x) * z.y - double(y.y) * z.x);
+  if (determinant == 0.0 || !std::isfinite(determinant))
+    return zero_float3();
+  const Transform inverse = transform_inverse(mount);
+  const float3 pivot = transform_point(&inverse, world_pivot);
+  return isfinite_safe(pivot) ? pivot : zero_float3();
+}
+
+/* A rigid collection occurrence moves about its instancer, including the collection
+ * offset. Procedural occurrences and independently moving members use evaluated transforms. */
+static bool rigid_collection_occurrence(const blender::DupliObject &dupli,
+                                        const blender::Object &instancer)
+{
+  if (dupli.type != blender::OB_DUPLICOLLECTION) {
+    return false;
+  }
+  const auto rigid_member = [](const blender::Object *member) {
+    for (; member; member = member->parent) {
+      if (has_independent_transform(*member) ||
+          (member->parent && member->partype != blender::PAROBJECT))
+      {
+        return false;
+      }
+    }
+    return true;
+  };
+  for (const blender::Object *ancestor : dupli.instance_ancestors) {
+    if (ancestor && (ancestor->type != blender::OB_EMPTY || !ancestor->instance_collection ||
+                     (ancestor != &instancer && !rigid_member(ancestor))))
+    {
+      return false;
+    }
+  }
+  return rigid_member(dupli.ob);
+}
 
 bool BlenderSync::BKE_object_is_modified(blender::Object &b_ob)
 {
@@ -242,6 +374,8 @@ Object *BlenderSync::sync_object(blender::ViewLayer &b_view_layer,
       const int time_index = object->motion_step(motion_time);
       if (time_index >= 0) {
         object->set_motion_tfm(tfm, time_index);
+        if (object->light_motion && uint(time_index) < object->light_motion->steps)
+          object->light_motion->motion_sampled.set(time_index);
       }
 
       /* mesh deformation */
@@ -353,8 +487,17 @@ Object *BlenderSync::sync_object(blender::ViewLayer &b_view_layer,
   }
 
   sync_object_motion_init(*b_parent, b_ob, object);
+  sync_light_motion_init(b_ob_info, object);
+  float3 pivot = zero_float3();
+  if (object->use_motion() && scene->need_motion() == Scene::MOTION_BLUR) {
+    if (!is_instance)
+      pivot = rigid_mount_pivot(scene, b_ob, tfm);
+    else if (rigid_collection_occurrence(*b_deg_iter_data.dupli_object_current, *b_parent))
+      pivot = rigid_mount_pivot(scene, *b_parent, tfm, true);
+  }
+  object->set_motion_pivot(pivot);
 
-  if (do_sync || object->motion_is_modified()) {
+  if (do_sync || object->motion_is_modified() || object->motion_pivot_is_modified()) {
     object->tag_update(scene);
   }
 
@@ -583,6 +726,8 @@ void BlenderSync::sync_objects_and_motion(blender::RenderData &b_render,
                                           const int width,
                                           const int height)
 {
+  light_motion_capture.clear();
+
   /* get camera object here to deal with camera switch */
   blender::Object *b_cam = get_camera_object(b_v3d, b_rv3d);
 
@@ -611,6 +756,10 @@ void BlenderSync::sync_objects_and_motion(blender::RenderData &b_render,
     }
   }
 
+  scene->camera->set_motion_pivot(
+      b_cam && !b_v3d && scene->need_motion() == Scene::MOTION_BLUR ?
+          rigid_mount_pivot(scene, *b_cam, scene->camera->get_matrix()) :
+          zero_float3());
   sync_objects(b_depsgraph, b_screen, b_v3d);
 
   /* In the viewport, only motion between previous frame and current frame is of interest, which is
@@ -618,10 +767,12 @@ void BlenderSync::sync_objects_and_motion(blender::RenderData &b_render,
   if (b_v3d) {
     assert(scene->need_motion() == Scene::MOTION_NONE ||
            scene->need_motion() == Scene::MOTION_PASS_INTERACTIVE);
+    finish_light_motion();
     return;
   }
 
   if (scene->need_motion() == Scene::MOTION_NONE) {
+    finish_light_motion();
     return;
   }
 
@@ -645,6 +796,8 @@ void BlenderSync::sync_objects_and_motion(blender::RenderData &b_render,
 
   /* note iteration over motion_times set happens in sorted order */
   for (const float relative_time : motion_times) {
+    if (progress.get_cancel())
+      break;
     /* center time is already handled. */
     if (relative_time == 0.0f) {
       continue;
@@ -669,12 +822,14 @@ void BlenderSync::sync_objects_and_motion(blender::RenderData &b_render,
 
     /* sync object */
     sync_objects(b_depsgraph, b_screen, b_v3d, relative_time);
+    sync_light_motion(b_depsgraph, relative_time);
   }
 
   geometry_motion_attribute_synced.clear();
 
   /* Restore the frame that was current before motion synchronization. */
   RE_engine_frame_set(b_engine, frame_center, subframe_center);
+  finish_light_motion();
 }
 
 CCL_NAMESPACE_END

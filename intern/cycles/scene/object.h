@@ -18,6 +18,7 @@
 #include "util/param.h"
 #include "util/transform.h"
 #include "util/types.h"
+#include "util/unique_ptr.h"
 #include "util/vector.h"
 
 CCL_NAMESPACE_BEGIN
@@ -31,6 +32,7 @@ class Scene;
 struct Transform;
 struct UpdateObjectTransformState;
 class ObjectManager;
+struct LightMotionInfo;
 
 /* Object */
 
@@ -50,6 +52,8 @@ class Object : public Node {
   vector<ParamValue> attributes;
   NODE_SOCKET_API(uint, visibility)
   NODE_SOCKET_API_ARRAY(array<Transform>, motion)
+  NODE_SOCKET_API(float3, motion_pivot)
+  unique_ptr<LightMotionInfo> light_motion;
   NODE_SOCKET_API(bool, hide_on_missing_motion)
   NODE_SOCKET_API(bool, use_holdout)
   NODE_SOCKET_API(bool, is_shadow_catcher)
@@ -87,7 +91,7 @@ class Object : public Node {
 
   void tag_update(Scene *scene);
 
-  void compute_bounds(bool motion_blur);
+  [[nodiscard]] bool compute_bounds(bool motion_blur, int bvh_layout = BVH_LAYOUT_EMBREE);
   void apply_transform(bool apply_to_motion);
 
   /* Convert between normalized -1..1 motion time and index
@@ -98,7 +102,7 @@ class Object : public Node {
   void update_motion();
 
   /* Maximum number of motion steps supported (due to Embree). */
-  static const uint MAX_MOTION_STEPS = 129;
+  static const uint MAX_MOTION_STEPS = TRANSFORM_MAX_MOTION_STEPS;
 
   /* Check whether object is traceable and it worth adding it to
    * kernel scene.

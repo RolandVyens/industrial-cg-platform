@@ -201,7 +201,7 @@ integrate_sun_lights(KernelGlobals kg,
       continue;
     }
 
-    LightEval light_eval = sun_light_eval_from_intersection(klight, ray_D);
+    LightEval light_eval = sun_light_eval_from_intersection(kg, klight, ray_D, ray_time);
     if (light_eval.eval_fac == 0.0f) {
       continue;
     }

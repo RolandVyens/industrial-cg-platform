@@ -73,6 +73,7 @@ ccl_device_inline bool atmosphere_volume_evaluate_local_light_source(
     const int light_sample_seed,
     const float2 rotation,
     const float3 P,
+    const float time,
     const int shader_flags,
     const uint32_t path_flag,
     const ccl_private AtmosphereLampEmission &emission,
@@ -82,7 +83,7 @@ ccl_device_inline bool atmosphere_volume_evaluate_local_light_source(
   LightSample ls ccl_optional_struct_init;
   /* Linking, enabled state and lamp type were checked when preparing the sampling interval. */
   if (!light_sample<false, true>(
-          kg, lamp, rand_light, P, zero_float3(), shader_flags, path_flag, &ls))
+          kg, lamp, rand_light, P, zero_float3(), time, shader_flags, path_flag, &ls))
   {
     return false;
   }
@@ -108,6 +109,7 @@ ccl_device_inline bool atmosphere_volume_build_local_light_record(
     const float3 ray_P,
     const float3 ray_D,
     const float segment_length,
+    const float time,
     const int object_receiver,
     const uint32_t path_flag,
     ccl_private AtmosphereLocalLightRecord *ccl_restrict record)
@@ -126,20 +128,24 @@ ccl_device_inline bool atmosphere_volume_build_local_light_record(
     return false;
   }
 
-  record->equiangular_center = klight->co;
+  LightParams params;
+  light_prepare(kg, klight, time, &params, false, true);
+  if (!params.valid)
+    return false;
+  record->equiangular_center = params.co;
   /* The inverse-square peak is spread over a finite emitter. Use the source radius in the distance
    * proposal so near-axis rays do not concentrate their samples at a point singularity. The
    * original light evaluation, visibility and both Monte Carlo PDFs still apply. */
-  record->equiangular_distance_floor = (type == LIGHT_AREA) ? 0.0f : klight->spot.radius;
+  record->equiangular_distance_floor = (type == LIGHT_AREA) ? 0.0f : params.spot.radius;
   record->segment_range = {0.0f, segment_length};
 
   if (type == LIGHT_SPOT) {
     /* The native finite-emitter cone assumes orthogonal transform columns. Sample the full
      * segment under shear and let the actual light shader determine its support. */
-    if (klight->spot.atmosphere_has_shear) {
+    if (params.spot.atmosphere_has_shear) {
       return true;
     }
-    return spot_light_valid_ray_segment(kg, klight, ray_P, ray_D, &record->segment_range) &&
+    return spot_light_valid_ray_segment(kg, &params, ray_P, ray_D, &record->segment_range) &&
            !record->segment_range.is_empty();
   }
 
@@ -147,12 +153,12 @@ ccl_device_inline bool atmosphere_volume_build_local_light_record(
     /* Keep the distance proposal finite on the emitter center axis without changing the
      * independently sampled Area source or its PDF. Use an equivalent-disk RMS radius, clamped
      * to the light's thinner half-extent for elongated emitters. */
-    const float area = safe_divide(1.0f, fabsf(klight->area.invarea));
+    const float area = safe_divide(1.0f, fabsf(params.area.invarea));
     const float rms_disk_radius = sqrtf(0.5f * M_1_PI_F * area);
-    const float half_min_extent = 0.5f * min(klight->area.len_u, klight->area.len_v);
+    const float half_min_extent = 0.5f * min(params.area.len_u, params.area.len_v);
     record->equiangular_distance_floor = min(rms_disk_radius, half_min_extent);
     return area_light_valid_ray_segment(
-               &klight->area, ray_P - klight->co, ray_D, &record->segment_range) &&
+               &params.area, ray_P - params.co, ray_D, &record->segment_range) &&
            !record->segment_range.is_empty();
   }
 

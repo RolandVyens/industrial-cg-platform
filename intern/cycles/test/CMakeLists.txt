@@ -39,6 +39,7 @@ set(SRC
   optix_cache_policy_test.cpp
   render_graph_finalize_test.cpp
   scene_lightgroup_pass_test.cpp
+  scene_camera_shutter_test.cpp
   scene_shadow_color_test.cpp
   scene_volume_emission_test.cpp
   session_deep_bounded_merge_test.cpp
@@ -70,6 +71,7 @@ set(SRC
   util_task_test.cpp
   util_time_test.cpp
   util_transform_test.cpp
+  light_motion_test.cpp
   util_types_base_test.cpp
 )
 

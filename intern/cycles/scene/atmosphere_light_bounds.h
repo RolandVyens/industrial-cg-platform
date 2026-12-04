@@ -68,6 +68,11 @@ struct AtmosphereLightBounds {
 inline AtmosphereLightBounds atmosphere_light_bounds(const KernelLight &light,
                                                      const Transform &tfm)
 {
+  /* The center-time wedges cannot reject a moving emitter. Keep its leaf
+   * unbounded while retaining the existing pruning of static lights. */
+  if (light.motion_descriptor & (LIGHT_MOTION_TRANSFORM | LIGHT_MOTION_SHAPE | LIGHT_MOTION_SUN)) {
+    return {};
+  }
   float3 apex = light.co;
   float3 center;
   float3 radial;

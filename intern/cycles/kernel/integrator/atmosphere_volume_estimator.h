@@ -131,6 +131,7 @@ ccl_device_inline AtmosphereProductDomainNode atmosphere_volume_eval_product_dom
                                                      node_index,
                                                      rotation,
                                                      P,
+                                                     ctx->ray_time,
                                                      ctx->shader_flags,
                                                      ctx->path_flag,
                                                      emission,
@@ -419,6 +420,7 @@ ccl_device_noinline void atmosphere_volume_enqueue_delivery_scatter(KernelGlobal
                                                     ctx.ray_P,
                                                     ctx.ray_D,
                                                     ctx.segment_length,
+                                                    ctx.ray_time,
                                                     ctx.object_receiver,
                                                     ctx.path_flag,
                                                     &record))
