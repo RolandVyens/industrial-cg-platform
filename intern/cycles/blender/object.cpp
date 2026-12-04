@@ -68,7 +68,7 @@ static bool has_independent_transform(const blender::Object &object)
     if (curve.flag & blender::FCURVE_MUTED) {
       return false;
     }
-    const blender::StringRefNull path = curve.rna_path();
+    const blender::StringRefNull path = curve.rna_path ? curve.rna_path : "";
     return path == "location" || path == "scale" || path == "dimensions" ||
            path.startswith("rotation_") || path.startswith("delta_") || path.startswith("matrix_");
   };
@@ -78,7 +78,7 @@ static bool has_independent_transform(const blender::Object &object)
     }
   }
   return !blender::animrig::foreach_action_slot_use(
-      object.id, [&](blender::animrig::Action &action, blender::animrig::slot_handle_t slot) {
+      object.id, [&](const blender::animrig::Action &action, blender::animrig::slot_handle_t slot) {
         for (const blender::FCurve *curve :
              blender::animrig::fcurves_for_action_slot(action, slot)) {
           if (affects_transform(*curve)) {
