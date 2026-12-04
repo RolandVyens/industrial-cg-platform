@@ -270,7 +270,7 @@ TEST(LightMotionTree, SampleAndReversePdfUseTheSameTime)
                     light_tree_pdf<false>(&kg, P, N, 0, time, 0, 0, sample.emitter_id, receiver),
                     2e-6f);
         ASSERT_TRUE(light_tree_sample<true>(
-            &kg, (i + 0.5f) / 64, P, N, 6, time, receiver, SR_BSDF_HAS_TRANSMISSION, &sample));
+            &kg, (i + 0.5f) / 64, P, N, 6, time, receiver, SD_BSDF_HAS_TRANSMISSION, &sample));
         EXPECT_NEAR(
             sample.pdf_selection,
             light_tree_pdf<true>(
