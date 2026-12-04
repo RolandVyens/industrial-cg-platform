@@ -1371,6 +1371,7 @@ enum KernelBVHLayout {
 enum KernelIntegratorLightFlag {
   KERNEL_INTEGRATOR_LIGHT_MIS = (1 << 0),
   KERNEL_INTEGRATOR_SHADOW_COLOR = (1 << 1),
+  KERNEL_INTEGRATOR_LIGHT_MOTION = (1 << 2),
 };
 
 /* Specialized struct that can become constants in dynamic compilation. */
@@ -1562,6 +1563,8 @@ struct KernelSpotLight {
   /* World-space spread bound for camera Atmosphere sampling of disk spots. Zero disables it. */
   float atmosphere_disk_cone_cos;
   int atmosphere_has_shear;
+  /* Area-independent importance, including the shader emission estimate. */
+  float tree_energy;
 };
 
 /* PointLight is SpotLight with only radius and invarea being used. */
@@ -1575,7 +1578,8 @@ struct KernelAreaLight {
   float invarea;
   float tan_half_spread;
   float normalize_spread;
-  float pad[2];
+  float tree_energy;
+  float pad;
 };
 
 static_assert(sizeof(KernelSpotLight) <= sizeof(KernelAreaLight));
@@ -1589,6 +1593,18 @@ struct KernelSunLight {
   float pad[3];
 };
 
+enum LightMotionFlags {
+  LIGHT_MOTION_KEYS_MASK = 255,
+  LIGHT_MOTION_NORMALIZE = (1 << 8),
+  LIGHT_MOTION_USE_MIS = (1 << 9),
+  LIGHT_MOTION_SPHERE = (1 << 10),
+  LIGHT_MOTION_TRANSFORM = (1 << 11),
+  LIGHT_MOTION_SHAPE = (1 << 12),
+  LIGHT_MOTION_SUN = (1 << 13),
+  LIGHT_MOTION_ELLIPSE = (1 << 14),
+  LIGHT_MOTION_PIVOT = (1 << 15),
+};
+
 struct KernelLight {
   int type;
   packed_float3 co;
@@ -1598,9 +1614,8 @@ struct KernelLight {
   float strength[3];
   float shadow_color[3];
   int use_caustics;
-  /* First light only. Zero means linear traversal, negative adds a lamp remap after the nodes. */
-  int atmosphere_bounds_offset;
-  int pad;
+  int motion_offset;
+  int motion_descriptor;
   union {
     KernelSpotLight spot;
     KernelAreaLight area;
@@ -1608,6 +1623,7 @@ struct KernelLight {
   };
 };
 static_assert_align(KernelLight, 16);
+static_assert(sizeof(KernelLight) == 128);
 
 /* Preorder Atmosphere light-bound nodes in the shared float lookup buffer.
  * Index fields are exact integers and traversal preserves the native lamp order. */
@@ -1651,6 +1667,10 @@ enum LightTreeNodeType : uint8_t {
   LIGHT_TREE_DISTANT = (1 << 3),
 };
 
+enum LightTreeNodeFlags : uint8_t {
+  LIGHT_TREE_HAS_MOTION = (1 << 0),
+};
+
 struct KernelLightTreeNode {
   /* Bounding box. */
   KernelBoundingBox bbox;
@@ -1687,9 +1707,11 @@ struct KernelLightTreeNode {
   uint8_t bit_skip;
 
   /* Padding. */
-  uint8_t pad[11];
+  uint8_t flags;
+  uint8_t pad[10];
 };
 static_assert_align(KernelLightTreeNode, 16);
+static_assert(sizeof(KernelLightTreeNode) == 80);
 
 struct KernelOctreeRoot {
   packed_float3 scale;

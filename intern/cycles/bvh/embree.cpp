@@ -164,7 +164,10 @@ void BVHEmbree::build(Progress &progress,
         add_object(ob, i);
       }
       else {
-        add_instance(ob, i);
+        if (!add_instance(ob, i)) {
+          progress.set_error("Invalid instance motion transform: " + ob->name.string());
+          return;
+        }
       }
     }
     else {
@@ -265,7 +268,7 @@ void BVHEmbree::add_object(Object *ob, const int i)
   }
 }
 
-void BVHEmbree::add_instance(Object *ob, const int i)
+bool BVHEmbree::add_instance(Object *ob, const int i)
 {
   BVHEmbree *instance_bvh = static_cast<BVHEmbree *>(ob->get_geometry()->bvh.get());
   assert(instance_bvh != nullptr);
@@ -280,7 +283,14 @@ void BVHEmbree::add_instance(Object *ob, const int i)
 
   if (ob->use_motion()) {
     array<DecomposedTransform> decomp(ob->get_motion().size());
-    transform_motion_decompose(decomp.data(), ob->get_motion().data(), ob->get_motion().size());
+    if (!transform_motion_decompose(decomp.data(),
+                                    ob->get_motion().data(),
+                                    ob->get_motion().size(),
+                                    ob->get_motion_pivot()))
+    {
+      rtcReleaseGeometry(geom_id);
+      return false;
+    }
     for (size_t step = 0; step < num_motion_steps; ++step) {
       RTCQuaternionDecomposition rtc_decomp;
       rtcInitQuaternionDecomposition(&rtc_decomp);
@@ -292,6 +302,8 @@ void BVHEmbree::add_instance(Object *ob, const int i)
           &rtc_decomp, decomp[step].y.x, decomp[step].y.y, decomp[step].y.z);
       rtcQuaternionDecompositionSetSkew(
           &rtc_decomp, decomp[step].z.x, decomp[step].z.y, decomp[step].w.x);
+      rtcQuaternionDecompositionSetShift(
+          &rtc_decomp, decomp[step].z.z, decomp[step].w.y, decomp[step].w.z);
       rtcSetGeometryTransformQuaternion(geom_id, step, &rtc_decomp);
     }
   }
@@ -314,6 +326,7 @@ void BVHEmbree::add_instance(Object *ob, const int i)
   rtcCommitGeometry(geom_id);
   rtcAttachGeometryByID(scene, geom_id, i * 2);
   rtcReleaseGeometry(geom_id);
+  return true;
 }
 
 void BVHEmbree::add_triangles(const Object *ob, const Mesh *mesh, const int i)

@@ -806,8 +806,11 @@ ccl_device_inline ShaderEvalResult mnee_path_contribution(KernelGlobals kg,
 
   /* Update light sample with new position / direction and keep pdf in vertex area measure. */
   const uint32_t path_flag = INTEGRATOR_STATE(state, path, flag);
-  light_sample_update(
-      kg, ls, vertices[vertex_count - 1].p, vertices[vertex_count - 1].n, path_flag);
+  if (!light_sample_update(
+          kg, ls, vertices[vertex_count - 1].p, vertices[vertex_count - 1].n, sd->time, path_flag))
+  {
+    return SHADER_EVAL_EMPTY;
+  }
 
   /* Save state path bounce info in case a light path node is used in the refractive interface or
    * light shader graph. */

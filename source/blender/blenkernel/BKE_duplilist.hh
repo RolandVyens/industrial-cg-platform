@@ -49,6 +49,9 @@ struct DupliObject {
    * objects with motion blur, or inter-update matching for syncing. */
   int persistent_id[MAX_DUPLI_RECUR];
 
+  /** Runtime-only evaluated ancestry for this occurrence; lifetime matches ob. */
+  Object *instance_ancestors[MAX_DUPLI_RECUR] = {};
+
   /* Random ID for shading */
   unsigned int random_id;
 

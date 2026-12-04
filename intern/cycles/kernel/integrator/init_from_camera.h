@@ -79,8 +79,11 @@ ccl_device_inline void deep_camera_capture_projection(KernelGlobals kg,
     return;
   Transform matrix = kernel_data.cam.cameratoworld;
   if (kernel_data.cam.num_motion_steps)
-    transform_motion_array_interpolate(&matrix, kernel_data_array(camera_motion),
-                                       kernel_data.cam.num_motion_steps, ray->time);
+    transform_motion_array_interpolate(&matrix,
+                                       kernel_data_array(camera_motion),
+                                       kernel_data.cam.num_motion_steps,
+                                       ray->time,
+                                       motion_use_linear_quaternion());
   const Transform depth = kernel_data.cam.worldtocamera;
   const float dz = transform_direction(&depth, ray->D).z;
   if (!(dz > 0)) return;

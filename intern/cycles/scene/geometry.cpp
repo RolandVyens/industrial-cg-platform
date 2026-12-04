@@ -921,7 +921,10 @@ void GeometryManager::device_update(Device *device,
   if (num_tessellation) {
     dicing_camera->set_screen_size(dicing_camera->get_full_width(),
                                    dicing_camera->get_full_height());
-    dicing_camera->update(scene);
+    if (!dicing_camera->update(scene)) {
+      progress.set_error("Invalid dicing camera motion transform");
+      return;
+    }
   }
 
   size_t i = 0;
@@ -1169,7 +1172,10 @@ void GeometryManager::device_update(Device *device,
       }
     });
     for (Object *object : scene->objects) {
-      object->compute_bounds(motion_blur);
+      if (!object->compute_bounds(motion_blur, bvh_layout)) {
+        progress.set_error("Invalid motion bounds for object: " + object->name.string());
+        return;
+      }
     }
   }
 

@@ -55,6 +55,7 @@ set(SRC
 )
 
 set(LIB
+  PRIVATE bf::animrig
   PRIVATE bf::blenkernel
   PRIVATE bf::depsgraph
   PRIVATE bf::blenlib

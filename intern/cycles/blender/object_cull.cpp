@@ -57,7 +57,9 @@ void BlenderObjectCulling::init_object(Scene *scene, blender::Object &b_ob)
 
   if (use_camera_cull_ || use_distance_cull_) {
     /* Need to have proper projection matrix. */
-    scene->camera->update(scene);
+    if (!scene->camera->update(scene)) {
+      use_camera_cull_ = use_distance_cull_ = false;
+    }
   }
 }
 

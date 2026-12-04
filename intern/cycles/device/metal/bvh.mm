@@ -1179,7 +1179,12 @@ bool BVHMetal::build_TLAS(Progress &progress,
       desc.intersectionFunctionTableOffset = 0;
 
       array<DecomposedTransform> decomp(ob->get_motion().size());
-      transform_motion_decompose(decomp.data(), ob->get_motion().data(), ob->get_motion().size());
+      if (!transform_motion_decompose(
+              decomp.data(), ob->get_motion().data(), ob->get_motion().size()))
+      {
+        progress.set_error("Invalid Metal instance motion transform");
+        return false;
+      }
 
       int key_count = ob->get_motion().size();
       if (key_count) {
@@ -1213,7 +1218,10 @@ bool BVHMetal::build_TLAS(Progress &progress,
         if (use_pcmi) {
           if (ob->get_geometry()->is_instanced()) {
             DecomposedTransform decomp;
-            transform_motion_decompose(&decomp, &ob->get_tfm(), 1);
+            if (!transform_motion_decompose(&decomp, &ob->get_tfm(), 1)) {
+              progress.set_error("Invalid Metal instance transform");
+              return false;
+            }
             decomposed_motion_transforms[motion_transform_index++] =
                 decomposed_to_component_transform(decomp);
           }

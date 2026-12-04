@@ -856,16 +856,22 @@ ccl_device float volume_equiangular_pdf(const ccl_private Ray *ccl_restrict ray,
 ccl_device_inline bool volume_valid_direct_ray_segment(KernelGlobals kg,
                                                        const float3 ray_P,
                                                        const float3 ray_D,
+                                                       const float time,
                                                        ccl_private Interval<float> *t_range,
                                                        const ccl_private LightSample *ls)
 {
   if (ls->type == LIGHT_SPOT) {
     const ccl_global KernelLight *klight = &kernel_data_fetch(lights, ls->prim);
-    return spot_light_valid_ray_segment(kg, klight, ray_P, ray_D, t_range);
+    LightParams params;
+    light_prepare(kg, klight, time, &params);
+    return params.valid && spot_light_valid_ray_segment(kg, &params, ray_P, ray_D, t_range);
   }
   if (ls->type == LIGHT_AREA) {
     const ccl_global KernelLight *klight = &kernel_data_fetch(lights, ls->prim);
-    return area_light_valid_ray_segment(&klight->area, ray_P - klight->co, ray_D, t_range);
+    LightParams params;
+    light_prepare(kg, klight, time, &params);
+    return params.valid &&
+           area_light_valid_ray_segment(&params.area, ray_P - params.co, ray_D, t_range);
   }
   if (ls->type == LIGHT_TRIANGLE) {
     return triangle_light_valid_ray_segment(kg, ray_P - ls->P, ray_D, t_range, ls);
@@ -2731,7 +2737,8 @@ ccl_device_forceinline bool integrate_volume_sample_direct_light(
 
   equiangular_coeffs->P = ls->P;
 
-  return volume_valid_direct_ray_segment(kg, ray->P, ray->D, &equiangular_coeffs->t_range, ls);
+  return volume_valid_direct_ray_segment(
+      kg, ray->P, ray->D, ray->time, &equiangular_coeffs->t_range, ls);
 }
 
 /* Determine the method to sample direct light, based on the volume property and settings. */

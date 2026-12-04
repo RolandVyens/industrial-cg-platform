@@ -32,7 +32,7 @@ ccl_device_inline ShaderEvalResult integrate_light_forward(
   const float3 N = INTEGRATOR_STATE(state, path, mis_origin_n);
 
   const LightEval light_eval = light_eval_from_intersection(
-      kg, &isect, ray_P, ray_D, N, path_flag);
+      kg, &isect, ray_P, ray_D, N, path_flag, ray_time);
   bool evaluate_emission = light_eval.eval_fac != 0.0f;
 
   /* Use visibility flag to skip lights. */
@@ -219,7 +219,7 @@ ccl_device ShaderEvalResult integrate_light_nee(KernelGlobals kg, IntegratorShad
       const float3 P = (ray.tmax == FLT_MAX) ? -ray.D : ray.P + ray.tmax * ray.D;
       float3 Ng = zero_float3();
       float2 uv = zero_float2();
-      light_normal_uv_from_position(kg, klight, P, ray.D, Ng, uv);
+      light_normal_uv_from_position(kg, klight, P, ray.D, ray.time, Ng, uv);
 
       shader_setup_from_sample(kg,
                                emission_sd,

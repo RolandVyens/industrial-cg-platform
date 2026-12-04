@@ -239,7 +239,7 @@ ccl_device bool area_light_spread_clamp_light(const float3 P,
   return true;
 }
 
-ccl_device_forceinline bool area_light_is_ellipse(const ccl_global KernelAreaLight *light)
+ccl_device_forceinline bool area_light_is_ellipse(const ccl_private KernelAreaLight *light)
 {
   return light->invarea < 0.0f;
 }
@@ -247,7 +247,7 @@ ccl_device_forceinline bool area_light_is_ellipse(const ccl_global KernelAreaLig
 /* Common API. */
 /* Compute `eval_fac` and `pdf`. Also sample a new position on the light if `sample_coord`. */
 template<bool in_volume_segment>
-ccl_device_forceinline bool area_light_eval(const ccl_global KernelLight *klight,
+ccl_device_forceinline bool area_light_eval(const ccl_private LightParams *klight,
                                             const float3 ray_P,
                                             ccl_private float3 *light_P,
                                             ccl_private LightSample *ccl_restrict ls,
@@ -326,11 +326,14 @@ ccl_device_forceinline bool area_light_eval(const ccl_global KernelLight *klight
 }
 
 template<bool in_volume_segment>
-ccl_device_inline bool area_light_sample(const ccl_global KernelLight *klight,
+ccl_device_inline bool area_light_sample(const ccl_private LightParams *klight,
                                          const float2 rand,
                                          const float3 P,
                                          ccl_private LightSample *ls)
 {
+  if (!klight->valid) {
+    return false;
+  }
   ls->P = klight->co;
   ls->Ng = klight->area.dir;
 
@@ -371,10 +374,15 @@ ccl_device_inline bool area_light_sample(const ccl_global KernelLight *klight,
   return true;
 }
 
-ccl_device_forceinline void area_light_mnee_sample_update(const ccl_global KernelLight *klight,
+ccl_device_forceinline void area_light_mnee_sample_update(const ccl_private LightParams *klight,
                                                           ccl_private LightSample *ls,
                                                           const float3 P)
 {
+  if (!klight->valid) {
+    ls->pdf = 0.0f;
+    ls->eval_fac = 0.0f;
+    return;
+  }
   if (klight->area.tan_half_spread == 0) {
     /* Update position on the light to keep the direction fixed. */
     area_light_eval<false>(klight, P, &ls->P, ls, zero_float2(), true);
@@ -387,10 +395,13 @@ ccl_device_forceinline void area_light_mnee_sample_update(const ccl_global Kerne
   }
 }
 
-ccl_device_inline bool area_light_intersect(const ccl_global KernelLight *klight,
+ccl_device_inline bool area_light_intersect(const ccl_private LightParams *klight,
                                             const ccl_private Ray *ccl_restrict ray,
                                             ccl_private float *t)
 {
+  if (!klight->valid) {
+    return false;
+  }
   /* Area light. */
   const float invarea = fabsf(klight->area.invarea);
   const bool is_ellipse = area_light_is_ellipse(&klight->area);
@@ -426,8 +437,11 @@ ccl_device_inline bool area_light_intersect(const ccl_global KernelLight *klight
                             is_ellipse);
 }
 
-ccl_device_inline float2 area_light_uv(const ccl_global KernelLight *klight, const float3 P)
+ccl_device_inline float2 area_light_uv(const ccl_private LightParams *klight, const float3 P)
 {
+  if (!klight->valid) {
+    return zero_float2();
+  }
   /* Compute uv when we already know there is an intersection, to avoid the need
    * of storing this in the integrate state. */
   const float3 inv_extent_u = klight->area.axis_u / klight->area.len_u;
@@ -442,11 +456,12 @@ ccl_device_inline float2 area_light_uv(const ccl_global KernelLight *klight, con
   return make_float2(v + 0.5f, -u - v);
 }
 
-ccl_device_inline LightEval area_light_eval_from_intersection(const ccl_global KernelLight *klight,
-                                                              const float3 ray_P,
-                                                              const float3 ray_D,
-                                                              const float t)
+ccl_device_inline LightEval area_light_eval_from_intersection(
+    const ccl_private LightParams *klight, const float3 ray_P, const float3 ray_D, const float t)
 {
+  if (!klight->valid) {
+    return LightEval{};
+  }
   LightSample ls{};
   ls.t = t;
   ls.P = ray_P + ray_D * t;
@@ -462,18 +477,20 @@ ccl_device_inline LightEval area_light_eval_from_intersection(const ccl_global K
 }
 
 /* Returns the maximal distance between the light center and the boundary. */
-ccl_device_forceinline float area_light_max_extent(const ccl_global KernelAreaLight *light)
+ccl_device_forceinline float area_light_max_extent(const ccl_private KernelAreaLight *light)
 {
   return 0.5f * (area_light_is_ellipse(light) ? fmaxf(light->len_u, light->len_v) :
                                                 len(make_float2(light->len_u, light->len_v)));
 }
 
 /* Find the ray segment lit by the area light. */
-ccl_device_inline bool area_light_valid_ray_segment(const ccl_global KernelAreaLight *light,
+ccl_device_inline bool area_light_valid_ray_segment(const ccl_private KernelAreaLight *light,
                                                     float3 P,
                                                     float3 D,
                                                     ccl_private Interval<float> *t_range)
 {
+  if (!light_area_is_valid(light))
+    return false;
   bool valid;
   const float tan_half_spread = light->tan_half_spread;
   float3 axis = light->dir;
@@ -511,7 +528,7 @@ ccl_device_inline bool area_light_valid_ray_segment(const ccl_global KernelAreaL
 }
 
 template<bool in_volume_segment>
-ccl_device_forceinline bool area_light_tree_parameters(const ccl_global KernelLight *klight,
+ccl_device_forceinline bool area_light_tree_parameters(const ccl_private LightParams *klight,
                                                        const float3 centroid,
                                                        const float3 P,
                                                        const float3 N,
@@ -520,6 +537,9 @@ ccl_device_forceinline bool area_light_tree_parameters(const ccl_global KernelLi
                                                        ccl_private float2 &distance,
                                                        ccl_private float3 &point_to_centroid)
 {
+  if (!klight->valid) {
+    return false;
+  }
   /* TODO: a cheap substitute for minimal distance between point and primitive. Does it worth the
    * overhead to compute the accurate minimal distance? */
   float min_distance;

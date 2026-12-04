@@ -4,6 +4,8 @@
 
 #include "scene/object.h"
 
+#include <atomic>
+
 #include "device/device.h"
 #include "kernel/types.h"
 #include "scene/camera.h"
@@ -68,6 +70,7 @@ struct UpdateObjectTransformState {
 
   /* First unused object index in the queue. */
   int queue_start_object;
+  std::atomic<int> motion_error{-1};
 };
 
 /* Object */
@@ -88,6 +91,7 @@ NODE_DEFINE(Object)
   SOCKET_POINT(dupli_generated, "Dupli Generated", zero_float3());
   SOCKET_POINT2(dupli_uv, "Dupli UV", zero_float2());
   SOCKET_TRANSFORM_ARRAY(motion, "Motion", array<Transform>());
+  SOCKET_POINT(motion_pivot, "Motion Pivot", zero_float3());
   SOCKET_FLOAT(shadow_terminator_shading_offset, "Shadow Terminator Shading Offset", 0.0f);
   SOCKET_FLOAT(shadow_terminator_geometry_offset, "Shadow Terminator Geometry Offset", 0.1f);
   SOCKET_STRING(asset_name, "Asset Name", ustring());
@@ -131,9 +135,17 @@ void Object::update_motion(const Scene::MotionType need_motion)
   }
 
   bool have_motion = false;
+  const LightMotionInfo *sampled_light = need_motion == Scene::MOTION_BLUR && geometry &&
+                                                 geometry->is_light() && light_motion &&
+                                                 light_motion->steps <=
+                                                     TRANSFORM_MAX_MOTION_STEPS &&
+                                                 motion.size() <= light_motion->steps &&
+                                                 light_motion->motion_sampled.any() ?
+                                             light_motion.get() :
+                                             nullptr;
 
   for (size_t i = 0; i < motion.size(); i++) {
-    if (motion[i] == transform_empty()) {
+    if (sampled_light ? !sampled_light->motion_sampled[i] : motion[i] == transform_empty()) {
       /* Motion passes enabled for interactive denoising should not cause
        * objects in the current frame to become hidden. */
       if (hide_on_missing_motion && need_motion != Scene::MOTION_PASS_INTERACTIVE) {
@@ -166,13 +178,16 @@ void Object::update_motion(const Scene::MotionType need_motion)
   }
 }
 
-void Object::compute_bounds(bool motion_blur)
+bool Object::compute_bounds(bool motion_blur, const int bvh_layout)
 {
   const BoundBox mbounds = geometry->bounds;
 
   if (motion_blur && use_motion()) {
     array<DecomposedTransform> decomp(motion.size());
-    transform_motion_decompose(decomp.data(), motion.data(), motion.size());
+    if (!transform_motion_decompose(decomp.data(), motion.data(), motion.size(), motion_pivot)) {
+      bounds = BoundBox::empty;
+      return false;
+    }
 
     bounds = BoundBox::empty;
 
@@ -182,7 +197,19 @@ void Object::compute_bounds(bool motion_blur)
     for (float t = 0.0f; t < 1.0f; t += (1.0f / 128.0f)) {
       Transform ttfm;
 
-      transform_motion_array_interpolate(&ttfm, decomp.data(), motion.size(), t);
+      const bool linear = (bvh_layout & (BVH_LAYOUT_OPTIX | BVH_LAYOUT_MULTI_OPTIX |
+                                         BVH_LAYOUT_MULTI_OPTIX_EMBREE | BVH_LAYOUT_METAL |
+                                         BVH_LAYOUT_MULTI_METAL | BVH_LAYOUT_MULTI_METAL_EMBREE |
+                                         BVH_LAYOUT_HIPRT | BVH_LAYOUT_MULTI_HIPRT |
+                                         BVH_LAYOUT_MULTI_HIPRT_EMBREE)) != 0;
+      transform_motion_array_interpolate(&ttfm, decomp.data(), motion.size(), t, linear);
+      if (bvh_layout & (BVH_LAYOUT_MULTI_OPTIX_EMBREE | BVH_LAYOUT_MULTI_METAL_EMBREE |
+                        BVH_LAYOUT_MULTI_HIPRT_EMBREE))
+      {
+        Transform cpu_tfm;
+        transform_motion_array_interpolate(&cpu_tfm, decomp.data(), motion.size(), t, false);
+        bounds.grow(mbounds.transformed(&cpu_tfm));
+      }
       bounds.grow(mbounds.transformed(&ttfm));
     }
   }
@@ -195,6 +222,7 @@ void Object::compute_bounds(bool motion_blur)
       bounds = mbounds.transformed(&tfm);
     }
   }
+  return true;
 }
 
 void Object::apply_transform(bool apply_to_motion)
@@ -213,7 +241,9 @@ void Object::apply_transform(bool apply_to_motion)
 
   if (bounds.valid()) {
     geometry->compute_bounds();
-    compute_bounds(false);
+    const bool valid = compute_bounds(false);
+    assert(valid);
+    (void)valid;
   }
 
   /* tfm is not reset to identity, all code that uses it needs to check the
@@ -238,7 +268,7 @@ void Object::tag_update(Scene *scene)
   }
 
   if (geometry) {
-    if (tfm_is_modified() || motion_is_modified()) {
+    if (tfm_is_modified() || motion_is_modified() || motion_pivot_is_modified()) {
       flag |= ObjectManager::TRANSFORM_MODIFIED;
       if (geometry->has_volume) {
         scene->volume_manager->tag_update({this}, flag);
@@ -699,9 +729,21 @@ void ObjectManager::device_update_object_transform(UpdateObjectTransformState *s
       kobject.motion_offset = state->motion_offset[ob->index];
 
       /* Decompose transforms for interpolation. */
-      if (ob->tfm_is_modified() || ob->motion_is_modified() || update_all) {
+      if (ob->tfm_is_modified() || ob->motion_is_modified() || ob->motion_pivot_is_modified() ||
+          update_all)
+      {
         DecomposedTransform *decomp = state->object_motion + kobject.motion_offset;
-        transform_motion_decompose(decomp, ob->motion.data(), ob->motion.size());
+        if (!transform_motion_decompose(
+                decomp, ob->motion.data(), ob->motion.size(), ob->motion_pivot))
+        {
+          int failed = state->motion_error.load(std::memory_order_relaxed);
+          while ((failed < 0 || ob->index < failed) &&
+                 !state->motion_error.compare_exchange_weak(
+                     failed, ob->index, std::memory_order_relaxed))
+          {
+          }
+          return;
+        }
       }
 
       flag |= SD_OBJECT_MOTION;
@@ -877,6 +919,12 @@ void ObjectManager::device_update_transforms(DeviceScene *dscene, Scene *scene, 
                  }
                });
 
+  const int failed = state.motion_error.load(std::memory_order_relaxed);
+  if (failed >= 0) {
+    progress.set_error("Invalid motion transform for object: " +
+                       scene->objects[failed]->name.string());
+    return;
+  }
   if (progress.get_cancel()) {
     return;
   }
