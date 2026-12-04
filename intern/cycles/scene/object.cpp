@@ -128,7 +128,7 @@ Object::Object() : Node(get_node_type())
 
 Object::~Object() = default;
 
-void Object::update_motion()
+void Object::update_motion(const Scene::MotionType need_motion)
 {
   if (!use_motion()) {
     return;
@@ -680,7 +680,7 @@ void ObjectManager::device_update_object_transform(UpdateObjectTransformState *s
       state->need_motion == Scene::MOTION_PASS_INTERACTIVE)
   {
     /* Clear motion array if there is no actual motion. */
-    ob->update_motion();
+    ob->update_motion(state->need_motion);
 
     /* Compute motion transforms. */
     Transform tfm_pre;
@@ -862,7 +862,7 @@ void ObjectManager::device_update_transforms(DeviceScene *dscene, Scene *scene, 
       motion_offsets++;
 
       /* Clear motion array if there is no actual motion. */
-      ob->update_motion();
+      ob->update_motion(state.need_motion);
       motion_offset += ob->motion.size();
     }
 
