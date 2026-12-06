@@ -32,6 +32,7 @@ set(SRC
   integrator_deep_bounded_cpu_test.cpp
   device_deep_launch_test.cpp
   integrator_adaptive_sampling_test.cpp
+  integrator_atmosphere_sun_test.cpp
   integrator_deep_camera_receipt_test.cpp
   integrator_render_scheduler_test.cpp
   integrator_tile_test.cpp

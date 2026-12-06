@@ -187,6 +187,76 @@ ccl_device_inline AtmosphereProductDomainNode atmosphere_volume_eval_product_dom
   return node;
 }
 
+ccl_device_inline AtmosphereProductDomainNode atmosphere_volume_eval_sun_node(
+    KernelGlobals kg,
+    IntegratorState state,
+    const ccl_private AtmosphereLightVolumeContext *ctx,
+    const ccl_private AtmosphereCameraDensityIntegral *density_integral,
+    const ccl_private AtmosphereSunDistanceDistribution &distribution,
+    const int lamp,
+    const ccl_private AtmosphereLampEmission &emission,
+    const float2 rotation,
+    const float xi,
+    const int node_index)
+{
+  AtmosphereProductDomainNode node;
+  node.scatter = zero_float3();
+  node.valid = false;
+  const float distance = atmosphere_volume_sun_sample_distance(distribution, xi);
+  const float3 P = ctx->ray_P + ctx->ray_D * distance;
+  LightSample ls ccl_optional_struct_init;
+  if (!light_sample<false, true>(kg,
+                                 lamp,
+                                 atmosphere_volume_light_surface_sample(node_index, rotation),
+                                 P,
+                                 zero_float3(),
+                                 ctx->ray_time,
+                                 ctx->shader_flags,
+                                 ctx->path_flag,
+                                 &ls) ||
+      ls.type != LIGHT_SUN || !(ls.pdf > 0.0f) || !isfinite_safe(ls.pdf) || ls.eval_fac <= 0.0f)
+  {
+    return node;
+  }
+  float density = ctx->density;
+  float3 color = ctx->scatter_color;
+  if (kernel_data.atmosphere_volume.density_program_shader != SHADER_NONE ||
+      kernel_data.atmosphere_volume.color_program_shader != SHADER_NONE)
+  {
+    AtmosphereFieldSample field;
+    if (!atmosphere_volume_eval_field(kg, state, P, ctx->ray_D, ctx->ray_time, &field) ||
+        !(field.density > 0.0f))
+    {
+      return node;
+    }
+    density = field.density;
+    color = field.color;
+  }
+  float3 medium_weight;
+  if (density_integral != nullptr) {
+    const float3 depth = atmosphere_volume_camera_optical_depth(kg, density_integral, distance);
+    const float log_weight = logf(density) +
+                             atmosphere_volume_sun_log_inverse_pdf(distribution, distance);
+    medium_weight = exp(make_float3(log_weight) - depth);
+  }
+  else {
+    medium_weight = atmosphere_volume_sun_homogeneous_weight(
+        distribution, ctx->extinction, density, distance);
+  }
+  const float phase = atmosphere_volume_phase_basic(clamp(dot(ctx->ray_D, ls.D), -1.0f, 1.0f),
+                                                    ctx->anisotropy);
+  /* External Sun irradiance reaches the scatter point without integrating the
+   * unbounded light-side atmosphere. Native geometry/transparent shadows remain. */
+  node.scatter = color * emission.color * (ls.eval_fac / ls.pdf) * medium_weight * phase;
+  node.light_sample = ls;
+  node.P = P;
+#if !defined(__KERNEL_GPU__) || __DEEP_BOUNDED_POLICY__ == 3
+  node.camera_distance = distance;
+#endif
+  node.is_constant_light_shader = emission.is_constant;
+  node.valid = true;
+  return node;
+}
 
 #if __DEEP_BOUNDED_POLICY__ > 0
 /* The per-channel weights describe the clear and fogged parts of the already
@@ -416,42 +486,90 @@ ccl_device_noinline void atmosphere_volume_enqueue_delivery_scatter(KernelGlobal
     if (lamp < 0) {
       break;
     }
+    const ccl_global KernelLight *light = &kernel_data_fetch(lights, lamp);
+    const bool is_sun = light->type == LIGHT_SUN;
     AtmosphereLocalLightRecord record;
-    if (!atmosphere_volume_build_local_light_record(kg,
-                                                    lamp,
-                                                    ctx.ray_P,
-                                                    ctx.ray_D,
-                                                    ctx.segment_length,
-                                                    ctx.ray_time,
-                                                    ctx.object_receiver,
-                                                    ctx.path_flag,
-                                                    &record))
+    if (is_sun) {
+      if ((light->shader_id & SHADER_EXCLUDE_SCATTER) ||
+          ((ctx.path_flag & PATH_RAY_SHADOW_CATCHER_PASS) &&
+           (light->shader_id & SHADER_EXCLUDE_SHADOW_CATCHER)) ||
+          !light_link_object_match(kg, ctx.object_receiver, light->object_id))
+      {
+        continue;
+      }
+    }
+    else if (!atmosphere_volume_build_local_light_record(kg,
+                                                         lamp,
+                                                         ctx.ray_P,
+                                                         ctx.ray_D,
+                                                         ctx.segment_length,
+                                                         ctx.ray_time,
+                                                         ctx.object_receiver,
+                                                         ctx.path_flag,
+                                                         &record))
     {
       continue;
     }
-    const AtmosphereEquiangularDistribution distribution =
-        atmosphere_volume_equiangular_distribution(ctx.ray_P, ctx.ray_D, record);
+    AtmosphereEquiangularDistribution distribution = {};
+    if (!is_sun) {
+      distribution = atmosphere_volume_equiangular_distribution(ctx.ray_P, ctx.ray_D, record);
+    }
     const float2 rotation = atmosphere_volume_light_surface_rotation(
         lamp, ctx.pixel_index, sample, (uint)kernel_data.integrator.seed);
     const AtmosphereLampEmission emission = atmosphere_volume_lamp_emission(kg, lamp);
+    AtmosphereSunDistanceDistribution sun_distribution = {};
+    bool fold_sun = false;
+    if (is_sun) {
+      const float reference_density =
+          density_integral ?
+              density_integral->density_prefix[ATMOSPHERE_VOLUME_FIELD_STEPS] / segment_length :
+              density;
+      const float3 reference_extinction = atmosphere_volume_optical_depth_from_density(
+          kg, reference_density, 1.0f);
+      sun_distribution = atmosphere_volume_sun_distance_distribution(
+          segment_length, reduce_min(reference_extinction), density_integral != nullptr);
+      fold_sun = density_integral == nullptr &&
+                 kernel_data.atmosphere_volume.color_program_shader == SHADER_NONE &&
+                 extinction.x == extinction.y && extinction.y == extinction.z &&
+                 emission.is_constant && !light_has_motion(light) &&
+                 light->sun.one_minus_cosangle == 0.0f;
+    }
     const uint lamp_seed = hash_uint3(
         (uint)kernel_data.integrator.seed, ctx.pixel_index, (uint)lamp);
-    for (int stratum = 0; stratum < node_count; stratum++) {
+    const int candidate_count = fold_sun ? 1 : node_count;
+    for (int stratum = 0; stratum < candidate_count; stratum++) {
       const uint node_index = sample * node_count + stratum;
       const float jitter = uint_to_float_excl(hash_uint2(lamp_seed, node_index));
-      const float xi = (stratum + jitter) * (1.0f / node_count);
-      const AtmosphereProductDomainNode node = atmosphere_volume_eval_product_domain_node(
-          kg,
-          state,
-          &ctx,
-          density_integral,
-          distribution,
-          record.segment_range,
-          rotation,
-          lamp,
-          emission,
-          xi,
-          (int)node_index);
+      const float xi = fold_sun ? jitter : (stratum + jitter) * (1.0f / node_count);
+      AtmosphereProductDomainNode node;
+      if (is_sun) {
+        node = atmosphere_volume_eval_sun_node(kg,
+                                               state,
+                                               &ctx,
+                                               density_integral,
+                                               sun_distribution,
+                                               lamp,
+                                               emission,
+                                               rotation,
+                                               xi,
+                                               (int)node_index);
+        if (fold_sun) {
+          node.scatter *= float(node_count);
+        }
+      }
+      else {
+        node = atmosphere_volume_eval_product_domain_node(kg,
+                                                          state,
+                                                          &ctx,
+                                                          density_integral,
+                                                          distribution,
+                                                          record.segment_range,
+                                                          rotation,
+                                                          lamp,
+                                                          emission,
+                                                          xi,
+                                                          (int)node_index);
+      }
       if (!node.valid) {
         continue;
       }
