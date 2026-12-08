@@ -1928,6 +1928,8 @@ static void add_nodes_inlined(Scene *scene,
       if (output_it != output_map.end()) {
         EmissionNode *carrier = graph->create_node<EmissionNode>();
         carrier->name = "Atmosphere " + atmosphere_program_target->input_identifier + " Program";
+        /* Carry input values, not the Emission node's default radiance scale. */
+        carrier->set_strength(1.0f);
         graph->connect(output_it->second, carrier->input("Color"));
         graph->connect(carrier->output("Emission"), graph->output()->input("Surface"));
       }
