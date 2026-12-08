@@ -31,6 +31,64 @@ struct AtmosphereLampEmission {
   bool is_constant;
 };
 
+ccl_device_inline bool atmosphere_volume_light_is_eligible(KernelGlobals kg,
+                                                           const ccl_global KernelLight *light,
+                                                           const int object_receiver,
+                                                           const uint32_t path_flag)
+{
+  return !(light->shader_id & SHADER_EXCLUDE_SCATTER) &&
+         !((path_flag & PATH_RAY_SHADOW_CATCHER_PASS) &&
+           (light->shader_id & SHADER_EXCLUDE_SHADOW_CATCHER)) &&
+         light_link_object_match(kg, object_receiver, light->object_id);
+}
+
+/* Only retain Sun data used by the candidates, not the full LightParams union. */
+struct AtmospherePreparedSun {
+  float3 direction;
+  const ccl_global KernelLight *source;
+  int lamp;
+  int group;
+};
+
+ccl_device_inline bool atmosphere_volume_prepare_sun(KernelGlobals kg,
+                                                     const ccl_global KernelLight *light,
+                                                     const int lamp,
+                                                     const float time,
+                                                     ccl_private AtmospherePreparedSun *prepared)
+{
+  LightParams params;
+  light_prepare(kg, light, time, &params);
+  if (!params.valid) {
+    return false;
+  }
+  prepared->direction = params.co;
+  prepared->source = light;
+  prepared->lamp = lamp;
+  prepared->group = object_lightgroup(kg, light->object_id);
+  return true;
+}
+
+ccl_device_inline void atmosphere_volume_sample_prepared_sun(
+    const ccl_private AtmospherePreparedSun &prepared,
+    const float2 rand,
+    ccl_private LightSample *ls)
+{
+  const ccl_global KernelLight *light = prepared.source;
+  ls->type = LIGHT_SUN;
+  ls->shader = light->shader_id;
+  ls->object = light->object_id;
+  ls->prim = prepared.lamp;
+  ls->group = prepared.group;
+  /* Match sun_light_sample, with the time-dependent direction prepared once. */
+  float unused;
+  ls->Ng = sample_uniform_cone(
+      prepared.direction, light->sun.one_minus_cosangle, rand, &unused, &ls->pdf);
+  ls->P = ls->Ng;
+  ls->D = -ls->Ng;
+  ls->t = FLT_MAX;
+  ls->eval_fac = light->sun.eval_fac;
+}
+
 ccl_device_inline AtmosphereLampEmission atmosphere_volume_lamp_emission(KernelGlobals kg,
                                                                          const int lamp)
 {
@@ -120,11 +178,7 @@ ccl_device_inline bool atmosphere_volume_build_local_light_record(
     return false;
   }
 
-  if ((klight->shader_id & SHADER_EXCLUDE_SCATTER) ||
-      ((path_flag & PATH_RAY_SHADOW_CATCHER_PASS) &&
-       (klight->shader_id & SHADER_EXCLUDE_SHADOW_CATCHER)) ||
-      !light_link_object_match(kg, object_receiver, klight->object_id))
-  {
+  if (!atmosphere_volume_light_is_eligible(kg, klight, object_receiver, path_flag)) {
     return false;
   }
 

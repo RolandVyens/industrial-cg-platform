@@ -186,6 +186,7 @@ set(SRC_KERNEL_FILM_HEADERS
 
 set(SRC_KERNEL_INTEGRATOR_HEADERS
   integrator/atmosphere_volume.h
+  integrator/atmosphere_volume_deep.h
   integrator/atmosphere_volume_estimator.h
   integrator/atmosphere_volume_field.h
   integrator/atmosphere_volume_light.h

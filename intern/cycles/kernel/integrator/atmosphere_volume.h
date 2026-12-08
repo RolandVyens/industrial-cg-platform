@@ -5,10 +5,10 @@
 #pragma once
 #include "kernel/closure/volume_util.h"
 #include "kernel/film/atmosphere_passes.h"
-#include "kernel/integrator/path_state.h"
-#include "kernel/integrator/atmosphere_volume_field.h"
 #include "kernel/integrator/atmosphere_volume_estimator.h"
+#include "kernel/integrator/atmosphere_volume_field.h"
 #include "kernel/integrator/atmosphere_volume_medium.h"
+#include "kernel/integrator/path_state.h"
 
 #include "kernel/types.h"
 
@@ -182,16 +182,31 @@ ccl_device_inline float3 atmosphere_volume_commit_camera_segment(
     const float alpha = alpha_weight * (1.0f - expf(-average(optical_depth)));
     film_write_atmosphere_camera_contribution(kg, state, alpha, render_buffer);
   }
-  atmosphere_volume_enqueue_delivery_scatter(kg,
-                                              state,
-                                              render_buffer,
-                                              segment_length,
-                                              medium->density,
-                                              medium->extinction,
-                                              medium->scatter_color,
-                                              scatter_weight,
-                                              density_integral,
-                                              (uint)INTEGRATOR_STATE(state, path, sample));
+  /* Background lights are distant too; only Sun enables the Sun candidate path. */
+  if (kernel_data.integrator.num_distant_lights > kernel_data.integrator.num_background_lights) {
+    atmosphere_volume_enqueue_delivery_scatter<true>(kg,
+                                                     state,
+                                                     render_buffer,
+                                                     segment_length,
+                                                     medium->density,
+                                                     medium->extinction,
+                                                     medium->scatter_color,
+                                                     scatter_weight,
+                                                     density_integral,
+                                                     (uint)INTEGRATOR_STATE(state, path, sample));
+  }
+  else {
+    atmosphere_volume_enqueue_delivery_scatter<false>(kg,
+                                                      state,
+                                                      render_buffer,
+                                                      segment_length,
+                                                      medium->density,
+                                                      medium->extinction,
+                                                      medium->scatter_color,
+                                                      scatter_weight,
+                                                      density_integral,
+                                                      (uint)INTEGRATOR_STATE(state, path, sample));
+  }
 
   /* Camera scattering starts with the incoming throughput. Attenuate Beauty after enqueueing. */
   INTEGRATOR_STATE_WRITE(state, path, throughput) = throughput *
