@@ -28,6 +28,7 @@
 #include "BKE_duplilist.hh"
 #include "BKE_node.hh"
 #include "BKE_node_runtime.hh"
+#include "BKE_node_tree_update.hh"
 
 #include "NOD_shader.h"
 #include "NOD_shader_nodes_inline.hh"
@@ -230,7 +231,9 @@ static_assert(AtmosphereVolumeErrorToleranceContract::minimum ==
 static_assert(AtmosphereVolumeErrorToleranceContract::maximum ==
               blender::NODE_ATMOSPHERE_VOLUME_ERROR_TOLERANCE_MAX);
 
-static float clamp_atmosphere_value(const float value, const float min_value, const float max_value)
+static float clamp_atmosphere_value(const float value,
+                                    const float min_value,
+                                    const float max_value)
 {
   return (value < min_value) ? min_value : ((value > max_value) ? max_value : value);
 }
@@ -247,88 +250,70 @@ static bool atmosphere_link_is_valid(const blender::bNodeLink *link)
          link->tosock->is_available();
 }
 
-static bool atmosphere_program_node_uses_world_position(
-    const blender::bNode &b_node,
-    const blender::bNodeSocket &b_output,
-    set<const blender::bNode *> *visited)
+static bool atmosphere_program_node_is_supported(const blender::bNode &b_node)
 {
   using blender::operator""_ustr;
 
-  if (b_node.is_type("ShaderNodeNewGeometry"_ustr)) {
-    return string(b_output.identifier) == "Position";
-  }
-  if (!visited->insert(&b_node).second) {
-    return false;
+  if (b_node.is_type("ShaderNodeVectorTransform"_ustr)) {
+    const auto &storage = *static_cast<const blender::NodeShaderVectTransform *>(b_node.storage);
+    return storage.convert_from != blender::SHD_VECT_TRANSFORM_SPACE_OBJECT &&
+           storage.convert_to != blender::SHD_VECT_TRANSFORM_SPACE_OBJECT;
   }
 
-  for (const blender::bNodeSocket *b_input : b_node.input_sockets()) {
-    if (!b_input->is_available() || !atmosphere_link_is_valid(b_input->link)) {
-      continue;
-    }
-    const blender::bNodeLink &link = *b_input->link;
-    if (link.fromnode && link.fromsock &&
-        atmosphere_program_node_uses_world_position(*link.fromnode, *link.fromsock, visited))
-    {
+  /* Only context-free data nodes and world-space Position are evaluated by the field program.
+   * Other nodes use their native mute links, without exporting their resources or shader code. */
+  static const char *supported[] = {"ShaderNodeNewGeometry",
+                                    "ShaderNodeValue",
+                                    "ShaderNodeRGB",
+                                    "ShaderNodeMath",
+                                    "ShaderNodeVectorMath",
+                                    "ShaderNodeClamp",
+                                    "ShaderNodeMapRange",
+                                    "ShaderNodeSeparateXYZ",
+                                    "ShaderNodeCombineXYZ",
+                                    "ShaderNodeRadialTiling",
+                                    "ShaderNodeMapping",
+                                    "ShaderNodeVectorRotate",
+                                    "ShaderNodeTexNoise",
+                                    "ShaderNodeTexVoronoi",
+                                    "ShaderNodeTexWave",
+                                    "ShaderNodeTexWhiteNoise",
+                                    "ShaderNodeTexGabor",
+                                    "ShaderNodeTexGradient",
+                                    "ShaderNodeTexMagic",
+                                    "ShaderNodeTexChecker",
+                                    "ShaderNodeTexBrick",
+                                    "ShaderNodeMix",
+                                    "ShaderNodeMixRGB",
+                                    "ShaderNodeValToRGB",
+                                    "ShaderNodeSeparateColor",
+                                    "ShaderNodeCombineColor",
+                                    "ShaderNodeRGBToBW",
+                                    "ShaderNodeInvert",
+                                    "ShaderNodeGamma",
+                                    "ShaderNodeHueSaturation",
+                                    "ShaderNodeBrightContrast",
+                                    "ShaderNodeFloatCurve",
+                                    "ShaderNodeRGBCurve",
+                                    "ShaderNodeVectorCurve",
+                                    "ShaderNodeBlackbody",
+                                    "ShaderNodeWavelength",
+                                    "FunctionNodeInputVector",
+                                    "FunctionNodeInputBool",
+                                    "FunctionNodeInputInt"};
+  for (const char *idname : supported) {
+    if (b_node.is_type(blender::UString(idname))) {
       return true;
     }
   }
   return false;
 }
 
-static bool atmosphere_program_link_uses_world_position(const blender::bNodeLink &root_link)
+static bool atmosphere_program_graph_is_valid(const blender::bNode &b_node,
+                                              set<const blender::bNode *> *visiting,
+                                              set<const blender::bNode *> *validated,
+                                              string *error)
 {
-  set<const blender::bNode *> visited;
-  return root_link.fromnode && root_link.fromsock &&
-         atmosphere_program_node_uses_world_position(
-             *root_link.fromnode, *root_link.fromsock, &visited);
-}
-
-static bool atmosphere_program_node_is_supported(const blender::bNode &b_node,
-                                                 const blender::bNodeSocket &b_output,
-                                                 set<const blender::bNode *> *visiting,
-                                                 set<const blender::bNode *> *validated,
-                                                 string *error)
-{
-  using blender::operator""_ustr;
-
-  if (b_node.is_type("ShaderNodeNewGeometry"_ustr)) {
-    if (string(b_output.identifier) != "Position") {
-      *error = "Geometry node '" + string(b_node.name) +
-               "' must use its world-space Position output";
-      return false;
-    }
-    return true;
-  }
-
-  const bool supported = b_node.is_type("ShaderNodeTexNoise"_ustr) ||
-                         b_node.is_type("ShaderNodeTexVoronoi"_ustr) ||
-                         b_node.is_type("ShaderNodeTexWave"_ustr) ||
-                         b_node.is_type("ShaderNodeMapping"_ustr) ||
-                         b_node.is_type("ShaderNodeMath"_ustr) ||
-                         b_node.is_type("ShaderNodeVectorMath"_ustr) ||
-                         b_node.is_type("ShaderNodeMix"_ustr) ||
-                         b_node.is_type("ShaderNodeValToRGB"_ustr) ||
-                         b_node.is_type("ShaderNodeValue"_ustr) ||
-                         b_node.is_type("ShaderNodeRGB"_ustr);
-  if (!supported) {
-    *error = "Atmosphere Volume does not support the node '" + string(b_node.name) + "'";
-    return false;
-  }
-
-  const bool procedural_texture = b_node.is_type("ShaderNodeTexNoise"_ustr) ||
-                                  b_node.is_type("ShaderNodeTexVoronoi"_ustr) ||
-                                  b_node.is_type("ShaderNodeTexWave"_ustr);
-  if (procedural_texture) {
-    const blender::bNodeSocket *vector_input = b_node.input_by_identifier("Vector"_ustr);
-    if (!vector_input || !atmosphere_link_is_valid(vector_input->link) ||
-        !atmosphere_program_link_uses_world_position(*vector_input->link))
-    {
-      *error = "node '" + string(b_node.name) +
-               "' requires an explicit world-space Position path";
-      return false;
-    }
-  }
-
   if (validated->contains(&b_node)) {
     return true;
   }
@@ -343,8 +328,7 @@ static bool atmosphere_program_node_is_supported(const blender::bNode &b_node,
     }
     const blender::bNodeLink &link = *b_input->link;
     if (!link.fromnode ||
-        !atmosphere_program_node_is_supported(
-            *link.fromnode, *link.fromsock, visiting, validated, error))
+        !atmosphere_program_graph_is_valid(*link.fromnode, visiting, validated, error))
     {
       visiting->erase(&b_node);
       return false;
@@ -355,17 +339,12 @@ static bool atmosphere_program_node_is_supported(const blender::bNode &b_node,
   return true;
 }
 
-static bool atmosphere_program_node_is_supported(const blender::bNodeLink &root_link,
-                                                 string *error)
+static bool atmosphere_program_graph_is_valid(const blender::bNodeLink &root_link, string *error)
 {
   set<const blender::bNode *> visiting;
   set<const blender::bNode *> validated;
   return root_link.fromnode && root_link.fromsock &&
-         atmosphere_program_node_is_supported(*root_link.fromnode,
-                                              *root_link.fromsock,
-                                              &visiting,
-                                              &validated,
-                                              error);
+         atmosphere_program_graph_is_valid(*root_link.fromnode, &visiting, &validated, error);
 }
 
 enum class AtmosphereProgramInputKind {
@@ -374,8 +353,9 @@ enum class AtmosphereProgramInputKind {
   UNSUPPORTED,
 };
 
-static AtmosphereProgramInputKind atmosphere_node_input_program_kind(
-    const blender::bNode &b_node, const string &name, string *error)
+static AtmosphereProgramInputKind atmosphere_node_input_program_kind(const blender::bNode &b_node,
+                                                                     const string &name,
+                                                                     string *error)
 {
   using blender::operator""_ustr;
 
@@ -386,19 +366,31 @@ static AtmosphereProgramInputKind atmosphere_node_input_program_kind(
   }
 
   const blender::bNode *from_node = b_sock->link->fromnode;
-  const bool direct_constant = from_node &&
-                               ((b_sock->type == blender::SOCK_FLOAT &&
-                                 from_node->is_type("ShaderNodeValue"_ustr)) ||
-                                (b_sock->type == blender::SOCK_RGBA &&
-                                 from_node->is_type("ShaderNodeRGB"_ustr)));
+  const bool direct_constant = from_node && ((b_sock->type == blender::SOCK_FLOAT &&
+                                              from_node->is_type("ShaderNodeValue"_ustr)) ||
+                                             (b_sock->type == blender::SOCK_RGBA &&
+                                              from_node->is_type("ShaderNodeRGB"_ustr)));
   if (direct_constant) {
     return AtmosphereProgramInputKind::CONSTANT;
   }
 
-  if (!atmosphere_program_node_is_supported(*b_sock->link, error)) {
+  if (!atmosphere_program_graph_is_valid(*b_sock->link, error)) {
     return AtmosphereProgramInputKind::UNSUPPORTED;
   }
   return AtmosphereProgramInputKind::PROGRAM;
+}
+
+static void atmosphere_program_collect_nodes(const blender::bNode &node,
+                                             set<const blender::bNode *> *nodes)
+{
+  if (!nodes->insert(&node).second) {
+    return;
+  }
+  for (const blender::bNodeSocket *input : node.input_sockets()) {
+    if (atmosphere_link_is_valid(input->link) && input->link->fromnode) {
+      atmosphere_program_collect_nodes(*input->link->fromnode, nodes);
+    }
+  }
 }
 
 static std::optional<float> atmosphere_node_input_float_constant(const blender::bNode &b_node,
@@ -503,14 +495,14 @@ static BlenderWorldAtmosphereVolume get_world_atmosphere_volume(blender::bNodeTr
     return settings;
   }
 
-  const std::optional<float3> color =
-      (color_kind == AtmosphereProgramInputKind::PROGRAM) ?
-          std::optional<float3>(one_float3()) :
-          atmosphere_node_input_color_constant(*atmosphere_node, "Color", &program_error);
-  const std::optional<float> density =
-      (density_kind == AtmosphereProgramInputKind::PROGRAM) ?
-          std::optional<float>(0.0f) :
-          atmosphere_node_input_float_constant(*atmosphere_node, "Density", &program_error);
+  const std::optional<float3> color = (color_kind == AtmosphereProgramInputKind::PROGRAM) ?
+                                          std::optional<float3>(one_float3()) :
+                                          atmosphere_node_input_color_constant(
+                                              *atmosphere_node, "Color", &program_error);
+  const std::optional<float> density = (density_kind == AtmosphereProgramInputKind::PROGRAM) ?
+                                           std::optional<float>(0.0f) :
+                                           atmosphere_node_input_float_constant(
+                                               *atmosphere_node, "Density", &program_error);
   const std::optional<float3> attenuation_color = atmosphere_node_input_color_constant(
       *atmosphere_node, "Attenuation Color", &program_error);
   const std::optional<float> attenuation = atmosphere_node_input_float_constant(
@@ -519,13 +511,14 @@ static BlenderWorldAtmosphereVolume get_world_atmosphere_volume(blender::bNodeTr
       *atmosphere_node, "Anisotropy", &program_error);
   const std::optional<int> samples_per_light =
       atmosphere_node->input_by_identifier("Samples per Light"_ustr) ?
-          atmosphere_node_input_int_constant(*atmosphere_node, "Samples per Light", &program_error) :
+          atmosphere_node_input_int_constant(
+              *atmosphere_node, "Samples per Light", &program_error) :
           std::optional<int>(AtmosphereVolumeLightSampleContract::default_value);
   const std::optional<float> camera_visibility = atmosphere_node_input_float_constant(
       *atmosphere_node, "Camera", &program_error);
 
-  if (!(color && density && attenuation_color && attenuation && anisotropy &&
-        samples_per_light && camera_visibility))
+  if (!(color && density && attenuation_color && attenuation && anisotropy && samples_per_light &&
+        camera_visibility))
   {
     LOG_ERROR << "Unsupported Atmosphere Volume input graph: " << program_error;
     return settings;
@@ -1729,18 +1722,50 @@ static void add_nodes_inlined(Scene *scene,
   /* find the node to use for output if there are multiple */
   const blender::bNode *output_node = ntreeShaderOutputNode(&b_ntree, blender::SHD_OUTPUT_CYCLES);
 
+  const blender::bNodeSocket *program_input = nullptr;
+  set<const blender::bNode *> program_nodes;
+  if (atmosphere_program_target && output_node) {
+    const blender::bNodeSocket *volume = output_node->input_by_identifier("Volume"_ustr);
+    const blender::bNode *atmosphere = (volume && atmosphere_link_is_valid(volume->link)) ?
+                                           volume->link->fromnode :
+                                           nullptr;
+    program_input = atmosphere ? atmosphere->input_by_identifier(blender::UString(
+                                     atmosphere_program_target->input_identifier)) :
+                                 nullptr;
+    if (program_input && atmosphere_link_is_valid(program_input->link)) {
+      atmosphere_program_collect_nodes(*program_input->link->fromnode, &program_nodes);
+    }
+  }
+
   /* add nodes */
   for (blender::bNode *b_node : b_ntree.all_nodes()) {
-    if (b_node->is_muted() || b_node->is_reroute()) {
+    if (atmosphere_program_target && !program_nodes.contains(b_node)) {
+      continue;
+    }
+    const bool field_bypass = atmosphere_program_target &&
+                              !atmosphere_program_node_is_supported(*b_node);
+    if (field_bypass) {
+      LOG_WARNING << "Atmosphere " << atmosphere_program_target->input_identifier << ": node '"
+                  << b_node->name << "' (" << b_node->idname
+                  << ") uses mute links; outputs without a bypass use downstream input defaults";
+    }
+    if (b_node->is_muted() || b_node->is_reroute() || field_bypass) {
       /* replace muted node with internal links */
       for (blender::bNodeInternalLink &b_link : b_node->runtime->internal_links) {
         blender::bNodeSocket *to_socket = b_link.out;
         const SocketType::Type to_socket_type = convert_socket_type(*to_socket);
-        if (to_socket_type == SocketType::UNDEFINED) {
+        const SocketType::Type from_socket_type = atmosphere_program_target ?
+                                                       convert_socket_type(*b_link.in) :
+                                                      to_socket_type;
+        if (from_socket_type == SocketType::UNDEFINED || to_socket_type == SocketType::UNDEFINED) {
           continue;
         }
 
-        ConvertNode *proxy = graph->create_node<ConvertNode>(to_socket_type, to_socket_type, true);
+        ConvertNode *proxy = graph->create_node<ConvertNode>(
+            from_socket_type, to_socket_type, true);
+        if (atmosphere_program_target) {
+          set_default_value(proxy->inputs[0], *b_link.fromsock, b_data, b_ntree.id);
+        }
 
         /* Muted nodes can result in multiple Cycles input sockets mapping to the same Blender
          * input socket, so this needs to be a multimap. */
@@ -1862,6 +1887,16 @@ static void add_nodes_inlined(Scene *scene,
             /* Skip unavailable sockets. */
             continue;
           }
+          if (atmosphere_program_target && b_node->is_type("ShaderNodeNewGeometry"_ustr) &&
+              string(b_output->identifier) != "Position")
+          {
+            if (!b_output->directly_linked_sockets().is_empty()) {
+              LOG_WARNING << "Atmosphere " << atmosphere_program_target->input_identifier
+                          << ": Geometry output '" << b_output->identifier
+                          << "' uses downstream input defaults (only Position is supported)";
+            }
+            continue;
+          }
           ShaderOutput *output = node_find_output_by_name(*b_node, node, *b_output);
           if (!output) {
             /* XXX should not happen, report error? */
@@ -1907,33 +1942,39 @@ static void add_nodes_inlined(Scene *scene,
     }
   }
 
-  if (atmosphere_program_target) {
-    const blender::bNode *program_output = ntreeShaderOutputNode(&b_ntree,
-                                                                 blender::SHD_OUTPUT_CYCLES);
-    const blender::bNodeSocket *volume_input = program_output ?
-                                                   program_output->input_by_identifier(
-                                                       "Volume"_ustr) :
-                                                   nullptr;
-    const blender::bNode *atmosphere_node =
-        (volume_input && atmosphere_link_is_valid(volume_input->link)) ?
-            volume_input->link->fromnode :
-            nullptr;
-    const blender::bNodeSocket *program_input =
-        atmosphere_node ? atmosphere_node->input_by_identifier(
-                              blender::UString(atmosphere_program_target->input_identifier)) :
-                          nullptr;
-
-    if (program_input && atmosphere_link_is_valid(program_input->link)) {
-      const PtrOutputMap::iterator output_it = output_map.find(program_input->link->fromsock);
-      if (output_it != output_map.end()) {
-        EmissionNode *carrier = graph->create_node<EmissionNode>();
-        carrier->name = "Atmosphere " + atmosphere_program_target->input_identifier + " Program";
-        /* Carry input values, not the Emission node's default radiance scale. */
-        carrier->set_strength(1.0f);
-        graph->connect(output_it->second, carrier->input("Color"));
-        graph->connect(carrier->output("Emission"), graph->output()->input("Surface"));
+  if (atmosphere_program_target && program_input) {
+    /* Explicit constant coordinates also cover a texture input disconnected by a fallback.
+     * Do not let ShaderGraph::default_inputs inject mesh Generated coordinates into world fog. */
+    for (size_t i = 0; i < graph->nodes.size(); i++) {
+      ShaderNode *node = graph->nodes[i];
+      for (ShaderInput *input : node->inputs) {
+        if (!input->link && (input->flags() & SocketType::LINK_TEXTURE_GENERATED)) {
+          ColorNode *coordinate = graph->create_node<ColorNode>();
+          coordinate->set_value(node->get_float3(input->socket_type));
+          graph->connect(coordinate->output("Color"), input);
+        }
       }
     }
+
+    EmissionNode *carrier = graph->create_node<EmissionNode>();
+    carrier->name = "Atmosphere " + atmosphere_program_target->input_identifier + " Program";
+    /* Carry input values, not the Emission node's default radiance scale. */
+    carrier->set_strength(1.0f);
+    if (program_input->type == blender::SOCK_FLOAT) {
+      const auto &value = *program_input->default_value_typed<blender::bNodeSocketValueFloat>();
+      carrier->set_color(make_float3(value.value));
+    }
+    else {
+      const auto &value = *program_input->default_value_typed<blender::bNodeSocketValueRGBA>();
+      carrier->set_color(make_float3(value.value[0], value.value[1], value.value[2]));
+    }
+    if (atmosphere_link_is_valid(program_input->link)) {
+      const PtrOutputMap::iterator output_it = output_map.find(program_input->link->fromsock);
+      if (output_it != output_map.end()) {
+        graph->connect(output_it->second, carrier->input("Color"));
+      }
+    }
+    graph->connect(carrier->output("Emission"), graph->output()->input("Surface"));
   }
 }
 
@@ -2009,6 +2050,9 @@ static unique_ptr<ShaderGraph> create_atmosphere_program_graph(Scene *scene,
                                                               blender::bNodeTree &b_ntree,
                                                               const string &input_identifier)
 {
+  /* The private inlined tree needs native internal links for unsupported-node mute fallbacks. */
+  blender::BKE_ntree_update_tag_all(&b_ntree);
+  blender::BKE_ntree_update_without_main(b_ntree);
   unique_ptr<ShaderGraph> graph = make_unique<ShaderGraph>();
   static const ProxyMap empty_proxy_map;
   const AtmosphereProgramGraphTarget target{input_identifier};
@@ -2463,7 +2507,7 @@ void BlenderSync::sync_world(blender::Depsgraph &b_depsgraph,
     blender::bNodeTree &tree = *b_world->nodetree;
     const blender::bNode *output = ntreeShaderOutputNode(&tree, blender::SHD_OUTPUT_CYCLES);
     const blender::bNodeSocket *volume = output ? output->input_by_identifier("Volume"_ustr) :
-                                                 nullptr;
+                                                  nullptr;
     if (volume && atmosphere_link_is_valid(volume->link)) {
       atmosphere_tree = create_inlined_shader_tree(tree, b_depsgraph);
       atmosphere_settings = get_world_atmosphere_volume(*atmosphere_tree);
