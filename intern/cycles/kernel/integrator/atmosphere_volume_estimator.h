@@ -48,8 +48,7 @@ atmosphere_volume_make_light_volume_context(KernelGlobals kg,
   ctx.scatter_color = scatter_color;
   ctx.anisotropy = kernel_data.atmosphere_volume.anisotropy;
   ctx.ray_D = INTEGRATOR_STATE(state, ray, D);
-  ctx.ray_P = INTEGRATOR_STATE(state, ray, P) + ctx.ray_D *
-                                                   INTEGRATOR_STATE(state, ray, tmin);
+  ctx.ray_P = INTEGRATOR_STATE(state, ray, P) + ctx.ray_D * INTEGRATOR_STATE(state, ray, tmin);
   ctx.ray_time = INTEGRATOR_STATE(state, ray, time);
   ctx.path_flag = INTEGRATOR_STATE(state, path, flag);
   ctx.object_receiver = kernel_data.background.object_index;
@@ -64,7 +63,7 @@ struct AtmosphereProductDomainNode {
   float3 P;
   float3 scatter;
 /* CPU policy variants share implicit copy COMDATs, so their record layout must agree.
-   * GPU policy modules stay independent and keep their existing live storage. */
+ * GPU policy modules stay independent and keep their existing live storage. */
 #if !defined(__KERNEL_GPU__) || __DEEP_BOUNDED_POLICY__ == 3
   float camera_distance;
 #endif
@@ -93,8 +92,8 @@ ccl_device_noinline bool atmosphere_volume_eval_sample_field(
     return false;
   }
   if (density_integral != nullptr) {
-    *camera_transmittance = exp(-atmosphere_volume_camera_optical_depth(
-        kg, density_integral, distance));
+    *camera_transmittance = exp(
+        -atmosphere_volume_camera_optical_depth(kg, density_integral, distance));
     if (finite_light) {
       *light_transmittance = exp(-atmosphere_volume_integrate_optical_depth(
           kg, state, P, light_direction, ctx->ray_time, light_distance));
@@ -276,7 +275,6 @@ ccl_device_inline void atmosphere_volume_reservoir_update(
   }
 }
 
-template<bool WithSun>
 ccl_device_noinline void atmosphere_volume_enqueue_delivery_scatter(
     KernelGlobals kg,
     IntegratorState state,
@@ -332,63 +330,60 @@ ccl_device_noinline void atmosphere_volume_enqueue_delivery_scatter(
     if (lamp < 0) {
       break;
     }
-    if constexpr (WithSun) {
-      const ccl_global KernelLight *light = &kernel_data_fetch(lights, lamp);
-      if (light->type == LIGHT_SUN) {
-        if (!atmosphere_volume_light_is_eligible(kg, light, ctx.object_receiver, ctx.path_flag)) {
-          continue;
-        }
-        AtmospherePreparedSun prepared;
-        if (!atmosphere_volume_prepare_sun(kg, light, lamp, ctx.ray_time, &prepared)) {
-          continue;
-        }
-        const AtmosphereLampEmission emission = atmosphere_volume_lamp_emission(kg, lamp);
-        const float3 reference_extinction =
-            density_integral ?
-                atmosphere_volume_optical_depth_from_density(
-                    kg,
-                    density_integral->density_prefix[ATMOSPHERE_VOLUME_FIELD_STEPS] /
-                        segment_length,
-                    1.0f) :
-                extinction;
-        const AtmosphereSunDistanceDistribution distribution =
-            atmosphere_volume_sun_distance_distribution(
-                segment_length, reduce_min(reference_extinction), density_integral != nullptr);
-        const bool fold_sun = density_integral == nullptr &&
-                              kernel_data.atmosphere_volume.color_program_shader == SHADER_NONE &&
-                              extinction.x == extinction.y && extinction.y == extinction.z &&
-                              emission.is_constant &&
-                              (light->sun.one_minus_cosangle == 0.0f || ctx.anisotropy == 0.0f);
-        const float2 rotation =
-            light->sun.one_minus_cosangle > 0.0f ?
-                atmosphere_volume_light_surface_rotation(
-                    lamp, ctx.pixel_index, sample, (uint)kernel_data.integrator.seed) :
-                zero_float2();
-        const uint lamp_seed = hash_uint3(
-            (uint)kernel_data.integrator.seed, ctx.pixel_index, (uint)lamp);
-        const int candidate_count = fold_sun ? 1 : node_count;
-        for (int stratum = 0; stratum < candidate_count; stratum++) {
-          const uint node_index = sample * node_count + stratum;
-          const float jitter = uint_to_float_excl(hash_uint2(lamp_seed, node_index));
-          const float xi = fold_sun ? jitter : (stratum + jitter) * (1.0f / node_count);
-          AtmosphereProductDomainNode node = atmosphere_volume_eval_sun_node(kg,
-                                                                             state,
-                                                                             &ctx,
-                                                                             density_integral,
-                                                                             distribution,
-                                                                             prepared,
-                                                                             emission,
-                                                                             rotation,
-                                                                             xi,
-                                                                             (int)node_index);
-          if (fold_sun) {
-            node.scatter *= float(node_count);
-          }
-          atmosphere_volume_reservoir_update(
-              node, lamp_seed, node_index, selected, selected_weight, weight_sum);
-        }
+    const ccl_global KernelLight *light = &kernel_data_fetch(lights, lamp);
+    if (light->type == LIGHT_SUN) {
+      if (!atmosphere_volume_light_is_eligible(kg, light, ctx.object_receiver, ctx.path_flag)) {
         continue;
       }
+      AtmospherePreparedSun prepared;
+      if (!atmosphere_volume_prepare_sun(kg, light, lamp, ctx.ray_time, &prepared)) {
+        continue;
+      }
+      const AtmosphereLampEmission emission = atmosphere_volume_lamp_emission(kg, lamp);
+      const float3 reference_extinction =
+          density_integral ?
+              atmosphere_volume_optical_depth_from_density(
+                  kg,
+                  density_integral->density_prefix[ATMOSPHERE_VOLUME_FIELD_STEPS] / segment_length,
+                  1.0f) :
+              extinction;
+      const AtmosphereSunDistanceDistribution distribution =
+          atmosphere_volume_sun_distance_distribution(
+              segment_length, reduce_min(reference_extinction), density_integral != nullptr);
+      const bool fold_sun = density_integral == nullptr &&
+                            kernel_data.atmosphere_volume.color_program_shader == SHADER_NONE &&
+                            extinction.x == extinction.y && extinction.y == extinction.z &&
+                            emission.is_constant &&
+                            (light->sun.one_minus_cosangle == 0.0f || ctx.anisotropy == 0.0f);
+      const float2 rotation =
+          light->sun.one_minus_cosangle > 0.0f ?
+              atmosphere_volume_light_surface_rotation(
+                  lamp, ctx.pixel_index, sample, (uint)kernel_data.integrator.seed) :
+              zero_float2();
+      const uint lamp_seed = hash_uint3(
+          (uint)kernel_data.integrator.seed, ctx.pixel_index, (uint)lamp);
+      const int candidate_count = fold_sun ? 1 : node_count;
+      for (int stratum = 0; stratum < candidate_count; stratum++) {
+        const uint node_index = sample * node_count + stratum;
+        const float jitter = uint_to_float_excl(hash_uint2(lamp_seed, node_index));
+        const float xi = fold_sun ? jitter : (stratum + jitter) * (1.0f / node_count);
+        AtmosphereProductDomainNode node = atmosphere_volume_eval_sun_node(kg,
+                                                                           state,
+                                                                           &ctx,
+                                                                           density_integral,
+                                                                           distribution,
+                                                                           prepared,
+                                                                           emission,
+                                                                           rotation,
+                                                                           xi,
+                                                                           (int)node_index);
+        if (fold_sun) {
+          node.scatter *= float(node_count);
+        }
+        atmosphere_volume_reservoir_update(
+            node, lamp_seed, node_index, selected, selected_weight, weight_sum);
+      }
+      continue;
     }
     AtmosphereLocalLightRecord record;
     if (!atmosphere_volume_build_local_light_record(kg,
@@ -433,8 +428,8 @@ ccl_device_noinline void atmosphere_volume_enqueue_delivery_scatter(
 
   if (selected_weight > 0.0f && isfinite_safe(weight_sum)) {
     /* This segment's camera mixture is shared by every candidate. Apply it after selection. */
-    const float3 scatter = (selected.scatter / selected_weight) *
-                           (weight_sum / node_count) * scatter_weight;
+    const float3 scatter = (selected.scatter / selected_weight) * (weight_sum / node_count) *
+                           scatter_weight;
     float deep_anchor = 0.0f;
 #if __DEEP_BOUNDED_POLICY__ > 0
     if (capture_deep) {
@@ -442,8 +437,13 @@ ccl_device_noinline void atmosphere_volume_enqueue_delivery_scatter(
 #  if __DEEP_BOUNDED_POLICY__ == 3
       camera_distance = selected.camera_distance;
 #  endif
-      deep_anchor = atmosphere_deep_capture_segment(
-          kg, state, segment_length, extinction, scatter_weight, density_integral, camera_distance);
+      deep_anchor = atmosphere_deep_capture_segment(kg,
+                                                    state,
+                                                    segment_length,
+                                                    extinction,
+                                                    scatter_weight,
+                                                    density_integral,
+                                                    camera_distance);
     }
 #endif
     atmosphere_volume_enqueue_visibility(kg,

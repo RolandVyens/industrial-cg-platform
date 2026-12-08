@@ -49,24 +49,21 @@ ccl_device_inline bool atmosphere_volume_camera_segment_enabled(KernelGlobals kg
 }
 
 ccl_device_inline bool atmosphere_volume_camera_medium(KernelGlobals kg,
-                                                        ccl_private AtmosphereCameraMedium *medium)
+                                                       ccl_private AtmosphereCameraMedium *medium)
 {
   medium->density = max(kernel_data.atmosphere_volume.density, 0.0f);
   const float attenuation = max(kernel_data.atmosphere_volume.attenuation, 0.0f);
-  medium->camera_visibility = clamp(
-      kernel_data.atmosphere_volume.camera_visibility, 0.0f, 1.0f);
+  medium->camera_visibility = clamp(kernel_data.atmosphere_volume.camera_visibility, 0.0f, 1.0f);
 
   const float4 color4 = kernel_data.atmosphere_volume.color;
-  medium->scatter_color = clamp(make_float3(color4.x, color4.y, color4.z),
-                                zero_float3(),
-                                one_float3());
+  medium->scatter_color = clamp(
+      make_float3(color4.x, color4.y, color4.z), zero_float3(), one_float3());
 
   const float4 attenuation_color4 = kernel_data.atmosphere_volume.attenuation_color;
-  const float3 attenuation_color = clamp(make_float3(attenuation_color4.x,
-                                                     attenuation_color4.y,
-                                                     attenuation_color4.z),
-                                         zero_float3(),
-                                         one_float3());
+  const float3 attenuation_color = clamp(
+      make_float3(attenuation_color4.x, attenuation_color4.y, attenuation_color4.z),
+      zero_float3(),
+      one_float3());
 
   medium->extinction = atmosphere_volume_medium_extinction(
       medium->density, attenuation, attenuation_color);
@@ -83,7 +80,7 @@ struct AtmosphereCameraMix {
 };
 
 ccl_device_inline AtmosphereCameraMix atmosphere_volume_camera_mix(const float3 optical_depth,
-                                                                  const float camera_visibility)
+                                                                   const float camera_visibility)
 {
   const float clear = 1.0f - camera_visibility;
   const float3 fog = camera_visibility * exp(-optical_depth);
@@ -103,11 +100,11 @@ ccl_device_inline float atmosphere_volume_camera_segment_length(ConstIntegratorS
   return segment_end - segment_start;
 }
 
-ccl_device_inline float3 atmosphere_volume_evaluate_camera_optical_depth(
-    KernelGlobals kg,
-    IntegratorState state,
-    const ccl_private AtmosphereCameraMedium *medium,
-    const float segment_length)
+ccl_device_inline float3
+atmosphere_volume_evaluate_camera_optical_depth(KernelGlobals kg,
+                                                IntegratorState state,
+                                                const ccl_private AtmosphereCameraMedium *medium,
+                                                const float segment_length)
 {
   if (kernel_data.atmosphere_volume.density_program_shader == SHADER_NONE) {
     return medium->extinction * segment_length;
@@ -119,8 +116,9 @@ ccl_device_inline float3 atmosphere_volume_evaluate_camera_optical_depth(
       kg, state, segment_P, ray_D, INTEGRATOR_STATE(state, ray, time), segment_length);
 }
 
-ccl_device_inline float3 atmosphere_volume_camera_transmittance(
-    KernelGlobals kg, IntegratorState state, const float segment_length)
+ccl_device_inline float3 atmosphere_volume_camera_transmittance(KernelGlobals kg,
+                                                                IntegratorState state,
+                                                                const float segment_length)
 {
   AtmosphereCameraMedium medium;
   if (!atmosphere_volume_camera_segment_enabled(kg, state) ||
@@ -169,7 +167,7 @@ ccl_device_inline float3 atmosphere_volume_commit_camera_segment(
     scatter_weight = mix.fog / mix.incoming;
     if (write_alpha) {
       const Spectrum clear_throughput = safe_divide_color(throughput,
-                                                         rgb_to_spectrum(mix.incoming));
+                                                          rgb_to_spectrum(mix.incoming));
       alpha_weight = average(clear_throughput) * medium->camera_visibility *
                      expf(-average(prefix));
     }
@@ -182,35 +180,19 @@ ccl_device_inline float3 atmosphere_volume_commit_camera_segment(
     const float alpha = alpha_weight * (1.0f - expf(-average(optical_depth)));
     film_write_atmosphere_camera_contribution(kg, state, alpha, render_buffer);
   }
-  /* Background lights are distant too; only Sun enables the Sun candidate path. */
-  if (kernel_data.integrator.num_distant_lights > kernel_data.integrator.num_background_lights) {
-    atmosphere_volume_enqueue_delivery_scatter<true>(kg,
-                                                     state,
-                                                     render_buffer,
-                                                     segment_length,
-                                                     medium->density,
-                                                     medium->extinction,
-                                                     medium->scatter_color,
-                                                     scatter_weight,
-                                                     density_integral,
-                                                     (uint)INTEGRATOR_STATE(state, path, sample));
-  }
-  else {
-    atmosphere_volume_enqueue_delivery_scatter<false>(kg,
-                                                      state,
-                                                      render_buffer,
-                                                      segment_length,
-                                                      medium->density,
-                                                      medium->extinction,
-                                                      medium->scatter_color,
-                                                      scatter_weight,
-                                                      density_integral,
-                                                      (uint)INTEGRATOR_STATE(state, path, sample));
-  }
+  atmosphere_volume_enqueue_delivery_scatter(kg,
+                                             state,
+                                             render_buffer,
+                                             segment_length,
+                                             medium->density,
+                                             medium->extinction,
+                                             medium->scatter_color,
+                                             scatter_weight,
+                                             density_integral,
+                                             (uint)INTEGRATOR_STATE(state, path, sample));
 
   /* Camera scattering starts with the incoming throughput. Attenuate Beauty after enqueueing. */
-  INTEGRATOR_STATE_WRITE(state, path, throughput) = throughput *
-                                                  rgb_to_spectrum(throughput_scale);
+  INTEGRATOR_STATE_WRITE(state, path, throughput) = throughput * rgb_to_spectrum(throughput_scale);
   return throughput_scale;
 }
 
@@ -227,13 +209,8 @@ ccl_device_noinline float3 atmosphere_volume_process_procedural_camera_segment(
   const float3 segment_P = INTEGRATOR_STATE(state, ray, P) +
                            ray_D * INTEGRATOR_STATE(state, ray, tmin);
   AtmosphereCameraDensityIntegral integral;
-  atmosphere_volume_prepare_camera_density(kg,
-                                           state,
-                                           segment_P,
-                                           ray_D,
-                                           INTEGRATOR_STATE(state, ray, time),
-                                           segment_length,
-                                           &integral);
+  atmosphere_volume_prepare_camera_density(
+      kg, state, segment_P, ray_D, INTEGRATOR_STATE(state, ray, time), segment_length, &integral);
   const float3 optical_depth = atmosphere_volume_camera_optical_depth(
       kg, &integral, segment_length);
   return atmosphere_volume_commit_camera_segment(
@@ -242,8 +219,8 @@ ccl_device_noinline float3 atmosphere_volume_process_procedural_camera_segment(
 
 #if __DEEP_BOUNDED_POLICY__ > 0
 ccl_device_noinline void atmosphere_deep_capture_before_absorption(KernelGlobals kg,
-                                                                  IntegratorState state,
-                                                                  const float length)
+                                                                   IntegratorState state,
+                                                                   const float length)
 {
   AtmosphereCameraMedium medium;
   if (!(length > 0.0f) || !deep_bounded_camera_chain(kg, state) ||
@@ -272,11 +249,11 @@ ccl_device_noinline void atmosphere_deep_capture_before_absorption(KernelGlobals
 }
 #endif
 
-ccl_device_inline float3 atmosphere_volume_process_camera_segment(
-    KernelGlobals kg,
-    IntegratorState state,
-    ccl_global float *ccl_restrict render_buffer,
-    const float segment_length)
+ccl_device_inline float3
+atmosphere_volume_process_camera_segment(KernelGlobals kg,
+                                         IntegratorState state,
+                                         ccl_global float *ccl_restrict render_buffer,
+                                         const float segment_length)
 {
   AtmosphereCameraMedium medium;
   if (!atmosphere_volume_camera_segment_enabled(kg, state) ||
@@ -290,8 +267,13 @@ ccl_device_inline float3 atmosphere_volume_process_camera_segment(
     return atmosphere_volume_process_procedural_camera_segment(
         kg, state, render_buffer, &medium, segment_length);
   }
-  return atmosphere_volume_commit_camera_segment(
-      kg, state, render_buffer, &medium, nullptr, medium.extinction * segment_length, segment_length);
+  return atmosphere_volume_commit_camera_segment(kg,
+                                                 state,
+                                                 render_buffer,
+                                                 &medium,
+                                                 nullptr,
+                                                 medium.extinction * segment_length,
+                                                 segment_length);
 }
 
 CCL_NAMESPACE_END
