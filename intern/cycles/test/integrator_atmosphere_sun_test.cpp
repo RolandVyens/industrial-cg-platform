@@ -4,13 +4,94 @@
 
 #include "testing/testing.h"
 
+#include "kernel/integrator/atmosphere_volume_light.h"
 #include "kernel/integrator/atmosphere_volume_sampling.h"
 #include "util/hash.h"
 
 #include <cfloat>
 #include <cmath>
+#include <limits>
 
 CCL_NAMESPACE_BEGIN
+
+TEST(AtmosphereSun, stable_fallbacks_preserve_small_arguments)
+{
+  for (int i = 0; i <= 800; ++i) {
+    const float x = -std::pow(10.0f, -40.0f + float(i) * 0.05f);
+    const float expected = float(std::expm1(double(x)));
+    EXPECT_NEAR(atmosphere_volume_expm1_fallback(x),
+                expected,
+                std::max(std::abs(expected) * 1e-5f, std::numeric_limits<float>::denorm_min()));
+    if (x > -1.0f) {
+      for (float v : {x, -x}) {
+        const float ref = float(std::log1p(double(v)));
+        EXPECT_NEAR(atmosphere_volume_log1p_fallback(v),
+                    ref,
+                    std::max(std::abs(ref) * 1e-5f, std::numeric_limits<float>::denorm_min()));
+      }
+    }
+  }
+  EXPECT_FLOAT_EQ(atmosphere_volume_expm1_fallback(-INFINITY), -1.0f);
+  EXPECT_TRUE(std::isinf(atmosphere_volume_log1p_fallback(-1.0f)));
+  EXPECT_TRUE(std::isinf(atmosphere_volume_log1p_fallback(INFINITY)));
+  EXPECT_TRUE(std::isnan(atmosphere_volume_log1p_fallback(-2.0f)));
+}
+
+TEST(AtmosphereSun, nonzero_jitter_can_reach_mixture_endpoint)
+{
+  const auto distribution = atmosphere_volume_sun_distance_distribution(8.0f, .1f, true);
+  const float jitter = uint_to_float_excl(512u);
+  ASSERT_GT(jitter, 0.0f);
+  const float u = (4.0f + jitter) * (1.0f / 8.0f);
+  ASSERT_FLOAT_EQ(u, .5f);
+  EXPECT_FLOAT_EQ(atmosphere_volume_sun_sample_distance(distribution, u), 0.0f);
+}
+
+TEST(AtmosphereSun, prepared_samples_match_native_static_and_motion_sun)
+{
+  KernelGlobalsCPU base;
+  KernelLight lights[1] = {};
+  KernelObject objects[1] = {};
+  float rotation[] = {0, 0, 0, 1, 0, .70710678f, 0, .70710678f};
+  lights[0].type = LIGHT_SUN;
+  lights[0].co = make_float3(0, 0, 1);
+  lights[0].object_id = 0;
+  lights[0].shader_id = SHADER_CAST_SHADOW;
+  lights[0].sun.eval_fac = 2.0f;
+  objects[0].lightgroup = 7;
+  base.lights = {lights, 1};
+  base.objects = {objects, 1};
+  base.light_motion = {rotation, 8};
+  Profiler profiler;
+  ThreadKernelGlobalsCPU kg(base, nullptr, profiler, 0);
+  for (int motion : {0, 2 | LIGHT_MOTION_SUN}) {
+    lights[0].motion_descriptor = motion;
+    for (float time : {0.0f, .5f, 1.0f}) {
+      for (float angle : {0.0f, .009180432f, .3f}) {
+        lights[0].sun.one_minus_cosangle = 1.0f - cosf(.5f * angle);
+        AtmospherePreparedSun prepared;
+        ASSERT_TRUE(atmosphere_volume_prepare_sun(&kg, lights, 0, time, &prepared));
+        for (int i = 0; i < 16; ++i) {
+          const float2 rand = make_float2(float(i) / 16, float(15 - i) / 16);
+          LightSample native = {}, reused = {};
+          ASSERT_TRUE((light_sample<false, true>(
+              &kg, 0, rand, zero_float3(), zero_float3(), time, 0, 0, &native)));
+          atmosphere_volume_sample_prepared_sun(prepared, rand, &reused);
+          EXPECT_EQ(native.D, reused.D);
+          EXPECT_EQ(native.Ng, reused.Ng);
+          EXPECT_EQ(native.P, reused.P);
+          EXPECT_FLOAT_EQ(native.pdf, reused.pdf);
+          EXPECT_FLOAT_EQ(native.eval_fac, reused.eval_fac);
+          EXPECT_FLOAT_EQ(native.t, reused.t);
+          EXPECT_EQ(native.shader, reused.shader);
+          EXPECT_EQ(native.object, reused.object);
+          EXPECT_EQ(native.group, reused.group);
+          EXPECT_EQ(native.prim, reused.prim);
+        }
+      }
+    }
+  }
+}
 
 TEST(AtmosphereSun, stratified_upper_endpoint_stays_finite)
 {
