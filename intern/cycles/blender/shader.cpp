@@ -1957,7 +1957,15 @@ static void add_nodes_inlined(Scene *scene,
     if (atmosphere_link_is_valid(program_input->link)) {
       const PtrOutputMap::iterator output_it = output_map.find(program_input->link->fromsock);
       if (output_it != output_map.end()) {
-        graph->connect(output_it->second, carrier->input("Color"));
+        ShaderOutput *value = output_it->second;
+        if (program_input->type == blender::SOCK_FLOAT && value->type() != SocketType::FLOAT) {
+          /* Preserve Density's native socket conversion before using a color-valued carrier.
+           * In particular, Color uses scene luminance and Vector uses the component average. */
+          ConvertNode *scalar = graph->create_node<ConvertNode>(value->type(), SocketType::FLOAT);
+          graph->connect(value, scalar->inputs[0]);
+          value = scalar->outputs[0];
+        }
+        graph->connect(value, carrier->input("Color"));
       }
     }
     graph->connect(carrier->output("Emission"), graph->output()->input("Surface"));
