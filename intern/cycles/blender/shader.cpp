@@ -1732,6 +1732,13 @@ static void add_nodes_inlined(Scene *scene,
     if (b_node->is_muted() || b_node->is_reroute() || field_bypass) {
       /* replace muted node with internal links */
       for (blender::bNodeLink &b_link : b_node->runtime->internal_links) {
+        /* An unlinked hidden surface input (for example Bevel's implicit Normal) has no
+         * editable constant to carry into a world field. Keep that output dangling. */
+        if (atmosphere_program_target && !atmosphere_link_is_valid(b_link.fromsock->link) &&
+            (b_link.fromsock->flag & blender::SOCK_HIDE_VALUE))
+        {
+          continue;
+        }
         blender::bNodeSocket *to_socket = b_link.tosock;
         const SocketType::Type to_socket_type = convert_socket_type(*to_socket);
         const SocketType::Type from_socket_type = atmosphere_program_target ?
