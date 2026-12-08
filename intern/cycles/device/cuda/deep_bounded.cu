@@ -297,6 +297,7 @@ template<bool Physical, bool Simple> __device__ void encode(const DeepBoundedDis
   }
   deep_bounded_ptr<uint32_t>(e.counts)[pixel] = count;
   float prefix = 0.0f;
+  float model_prefix = 0.0f;
   for (uint32_t i = 0; i < count; ++i) {
     const auto r = deep_bounded_load<Physical>(p.model.planes, pixel + uint64_t(i) * pixels);
     if (!valid_record(r)) {
@@ -306,8 +307,10 @@ template<bool Physical, bool Simple> __device__ void encode(const DeepBoundedDis
     const uint64_t j = offset + i;
     deep_bounded_ptr<float>(e.z)[j] = r.z;
     deep_bounded_ptr<float>(e.z_back)[j] = r.z_back;
+    const float requested_alpha = deep_bounded_alpha_for_encoding(
+        r, rgb, e.half, model_prefix, prefix);
     const float alpha = encoded_value(
-        e.rgba, j * (rgb ? 4 : 1) + (rgb ? 3 : 0), deep_bounded_encoded_alpha(r, rgb), e.half);
+        e.rgba, j * (rgb ? 4 : 1) + (rgb ? 3 : 0), requested_alpha, e.half);
     if constexpr (Physical) {
       if (rgb) {
         const float inverse = 1.0f / fmaxf(1.0f - prefix, 0x1p-23f);
@@ -319,7 +322,7 @@ template<bool Physical, bool Simple> __device__ void encode(const DeepBoundedDis
     if (with_summary && !dense && i) {
       deep_bounded_ptr<DeepBoundedSimpleSummary>(e.summary)[j].value = 0.0f;
     }
-    if constexpr (Simple || Physical) {
+    if (Simple || Physical || e.half) {
       prefix = fmaf(1.0f - prefix, alpha, prefix);
     }
   }
