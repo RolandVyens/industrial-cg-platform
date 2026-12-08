@@ -10,6 +10,7 @@
 #include "integrator/deep_bounded_cpu.h"
 #include "session/buffers.h"
 #include "session/deep_frame_production.h"
+#include "util/half.h"
 
 namespace {
 using std::isfinite;
@@ -294,6 +295,47 @@ TEST_F(DeepBoundedCPU, PhysicalRGBAndAlphaConsumerShareTypedPayload)
   EXPECT_NEAR(value(*a, 12), 2, 1e-5f);
   EXPECT_NEAR(value(*a, 16), 1, 1e-5f);
   EXPECT_FLOAT_EQ(value(*a, 20), 1);
+}
+
+TEST_F(DeepBoundedCPU, HalfAlphaPreservesAccumulatedCoverage)
+{
+  /* Actual soft-window pixel (38, 36): independent half rounding misses the
+   * 1e-4 flattened-alpha budget despite every individual alpha rounding correctly. */
+  const float alphas[] = {0.0467087738f, 0.0391096920f, 0.0204614680f, 0.0254898779f,
+                          0.0133507689f, 0.0773630664f, 0.1342380494f, 0.0137696238f,
+                          0.0572365522f, 0.0799945891f, 0.0201049801f, 0.0556465760f,
+                          0.0268386714f, 0.2787137628f};
+  CPUConsumer c(true);
+  c.configs[0].config.precision = DeepCanonicalPrecision::Half;
+  c.configs[0].config.alpha_tolerance = 0;
+  c.configs[0].config.depth_tolerance = 0;
+  DeepBoundedCPUWork w(*device, c);
+  ASSERT_TRUE(w.configure(params, params, 2, true, 0));
+  const auto *binding = w.begin_sample(0, 0, 0, 0);
+  ASSERT_TRUE(binding);
+  float expected = 0;
+  for (uint32_t i = 0; i < std::size(alphas); ++i) {
+    DeepBoundedRecord<true> r = {};
+    r.z = float(i + 1);
+    r.z_back = float(i + 2);
+    r.alpha = alphas[i];
+    r.object = DEEP_BOUNDED_NONSURFACE;
+    deep_bounded_store(binding->raw, uint64_t(i) * binding->packet.root_capacity, r);
+    expected = fmaf(1 - expected, r.alpha, expected);
+  }
+  *deep_bounded_ptr<uint32_t>(binding->headers) = DEEP_BOUNDED_VALID | std::size(alphas);
+  ASSERT_TRUE(w.end_sample(0));
+  ASSERT_TRUE(w.close_tile());
+  ASSERT_TRUE(w.drain());
+  const auto &p = *c.published->consumers[0];
+  ASSERT_TRUE(p.half);
+  float actual = 0;
+  for (size_t i = 0; i < p.count; ++i) {
+    uint16_t bits;
+    std::memcpy(&bits, p.planes.data() + p.count * 8 + (i * 4 + 3) * 2, 2);
+    actual = fmaf(1 - actual, half_to_float(half(bits)), actual);
+  }
+  EXPECT_NEAR(actual, expected, 1e-4f);
 }
 
 TEST_F(DeepBoundedCPU, ValidEmptyCameraDilutesPopulationButSkippedCameraDoesNot)

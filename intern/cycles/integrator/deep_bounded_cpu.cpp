@@ -546,6 +546,7 @@ template<bool Physical> class CPUStorage final : public DeepBoundedCPUStorage {
     parallel([&](const uint32_t pixel) {
       const uint32_t count = uint32_t(offsets[pixel + 1] - offsets[pixel]);
       float prefix = 0;
+      float model_prefix = 0;
       int first_source = -1;
       for (uint32_t i = 0; i < count; ++i) {
         const auto v = deep_bounded_load<Physical>(shape->models[which],
@@ -557,10 +558,12 @@ template<bool Physical> class CPUStorage final : public DeepBoundedCPUStorage {
         const size_t j = size_t(offsets[pixel]) + i;
         store(payload->planes, j * 4, v.z);
         store(payload->planes, (payload->count + j) * 4, v.z_back);
+        const float requested_alpha = deep_bounded_alpha_for_encoding(
+            v, payload->physical_rgb, payload->half, model_prefix, prefix);
         const float a = encode_value(
             *payload,
             rgba_offset + (j * components + (components == 4 ? 3 : 0)) * width,
-            deep_bounded_encoded_alpha(v, payload->physical_rgb));
+            requested_alpha);
         if constexpr (Physical) {
           if (payload->physical_rgb) {
             const float inverse = 1.0f / fmaxf(1.0f - prefix, 0x1p-23f);
