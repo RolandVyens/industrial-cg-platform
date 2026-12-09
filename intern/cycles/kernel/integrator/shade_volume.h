@@ -10,6 +10,7 @@
 #include "kernel/film/light_passes.h"
 #include "kernel/integrator/deep_optical_capture.h"
 
+#include "kernel/integrator/atmosphere_volume.h"
 #include "kernel/integrator/guiding.h"
 #include "kernel/integrator/intersect_closest.h"
 #include "kernel/integrator/path_state.h"
@@ -825,16 +826,22 @@ ccl_device float volume_equiangular_pdf(const ccl_private Ray *ccl_restrict ray,
 ccl_device_inline bool volume_valid_direct_ray_segment(KernelGlobals kg,
                                                        const float3 ray_P,
                                                        const float3 ray_D,
+                                                       const float time,
                                                        ccl_private Interval<float> *t_range,
                                                        const ccl_private LightSample *ls)
 {
   if (ls->type == LIGHT_SPOT) {
     const ccl_global KernelLight *klight = &kernel_data_fetch(lights, ls->prim);
-    return spot_light_valid_ray_segment(kg, klight, ray_P, ray_D, t_range);
+    LightParams params;
+    light_prepare(kg, klight, time, &params);
+    return params.valid && spot_light_valid_ray_segment(kg, &params, ray_P, ray_D, t_range);
   }
   if (ls->type == LIGHT_AREA) {
     const ccl_global KernelLight *klight = &kernel_data_fetch(lights, ls->prim);
-    return area_light_valid_ray_segment(&klight->area, ray_P - klight->co, ray_D, t_range);
+    LightParams params;
+    light_prepare(kg, klight, time, &params);
+    return params.valid &&
+           area_light_valid_ray_segment(&params.area, ray_P - params.co, ray_D, t_range);
   }
   if (ls->type == LIGHT_TRIANGLE) {
     return triangle_light_valid_ray_segment(kg, ray_P - ls->P, ray_D, t_range, ls);
@@ -867,6 +874,119 @@ ccl_device Spectrum volume_emission_integrate(ccl_private VolumeShaderCoefficien
   }
 
   return emission;
+}
+
+/* Initialized on the first emitting step of the native volume interval. A procedural atmosphere
+ * reuses one camera-side density integral across all of the interval's emission evaluations. */
+struct VolumeAtmosphereEmission {
+  bool initialized = false;
+  bool procedural;
+  Spectrum fog_weight;
+  float3 extinction;
+  AtmosphereCameraDensityIntegral density;
+};
+
+ccl_device_noinline void volume_atmosphere_emission_init(
+    KernelGlobals kg,
+    const IntegratorState state,
+    const ccl_private Ray *ray,
+    ccl_private VolumeAtmosphereEmission &atmosphere)
+{
+  atmosphere.initialized = true;
+  atmosphere.fog_weight = zero_spectrum();
+  AtmosphereCameraMedium medium;
+  if (!atmosphere_volume_camera_segment_enabled(kg, state) ||
+      (INTEGRATOR_STATE(state, path, flag) & PATH_RAY_SHADOW_CATCHER_BACKGROUND) ||
+      !atmosphere_volume_camera_medium(kg, &medium))
+  {
+    return;
+  }
+
+  atmosphere.extinction = medium.extinction;
+  atmosphere.procedural = kernel_data.atmosphere_volume.density_program_shader != SHADER_NONE;
+  if (atmosphere.procedural) {
+    const float limit = (ray->tmax == FLT_MAX) ? kernel_data.cam.cliplength :
+                                                 ray->tmax - ray->tmin;
+    if (!(limit > 0.0f) || !isfinite_safe(limit)) {
+      return;
+    }
+    atmosphere_volume_prepare_camera_density(
+        kg, state, ray->P + ray->D * ray->tmin, ray->D, ray->time, limit, &atmosphere.density);
+  }
+
+  atmosphere.fog_weight = one_spectrum();
+  if (medium.camera_visibility < 1.0f) {
+    const float3 prefix = INTEGRATOR_STATE(state, path, atmosphere_optical_depth);
+    const AtmosphereCameraMix mix = atmosphere_volume_camera_mix(prefix, medium.camera_visibility);
+    atmosphere.fog_weight = rgb_to_spectrum(mix.fog / mix.incoming);
+  }
+}
+
+ccl_device_inline Spectrum volume_atmosphere_emission_depth(
+    KernelGlobals kg,
+    const ccl_private VolumeAtmosphereEmission &atmosphere,
+    const float distance)
+{
+  const float3 depth = atmosphere.procedural ?
+                           atmosphere_volume_camera_optical_depth(
+                               kg, &atmosphere.density, distance) :
+                           atmosphere.extinction * distance;
+  return rgb_to_spectrum(depth);
+}
+
+ccl_device_inline Spectrum volume_atmosphere_emission_at_point(
+    KernelGlobals kg,
+    const IntegratorState state,
+    const ccl_private Ray *ray,
+    const float t,
+    ccl_private VolumeAtmosphereEmission &atmosphere)
+{
+  if (!atmosphere.initialized) {
+    volume_atmosphere_emission_init(kg, state, ray, atmosphere);
+  }
+  if (is_zero(atmosphere.fog_weight)) {
+    return one_spectrum();
+  }
+
+  const Spectrum transmittance = exp(-volume_atmosphere_emission_depth(
+      kg, atmosphere, max(t - ray->tmin, 0.0f)));
+  return mix(one_spectrum(), transmittance, atmosphere.fog_weight);
+}
+
+ccl_device_noinline Spectrum volume_emission_integrate_through_atmosphere(
+    KernelGlobals kg,
+    const IntegratorState state,
+    const ccl_private Ray *ray,
+    ccl_private VolumeShaderCoefficients *coeff,
+    const int native_flags,
+    const float t,
+    const float length,
+    ccl_private VolumeAtmosphereEmission &atmosphere)
+{
+  if (!atmosphere.initialized) {
+    volume_atmosphere_emission_init(kg, state, ray, atmosphere);
+  }
+  if (is_zero(atmosphere.fog_weight) || !(length > 0.0f)) {
+    return volume_emission_integrate(coeff, native_flags, length);
+  }
+
+  const float distance = max(t - ray->tmin, 0.0f);
+  const Spectrum start_depth = volume_atmosphere_emission_depth(kg, atmosphere, distance);
+  /* A native marching step uses constant coefficients. Match the procedural profile's optical
+   * depth across this step, and integrate the uniform atmosphere exactly. */
+  const Spectrum extinction =
+      atmosphere.procedural ?
+          max(volume_atmosphere_emission_depth(kg, atmosphere, distance + length) - start_depth,
+              zero_spectrum()) / length :
+          rgb_to_spectrum(atmosphere.extinction);
+  VolumeShaderCoefficients fogged = *coeff;
+  fogged.sigma_t = extinction + ((native_flags & SD_EXTINCTION) ? coeff->sigma_t : zero_spectrum());
+  const Spectrum emission = exp(-start_depth) *
+                            volume_emission_integrate(&fogged, SD_EXTINCTION, length);
+  if (is_zero(one_spectrum() - atmosphere.fog_weight)) {
+    return emission;
+  }
+  return mix(volume_emission_integrate(coeff, native_flags, length), emission, atmosphere.fog_weight);
 }
 
 /* Volume Integration */
@@ -1633,7 +1753,8 @@ ccl_device void volume_integrate_step_scattering(
     ccl_private ShaderData *ccl_restrict sd,
     ccl_private VolumeIntegrateState &ccl_restrict vstate,
     ccl_private VolumeIntegrateResult &ccl_restrict result,
-    ccl_private VolumeSampleReservoir &reservoir)
+    ccl_private VolumeSampleReservoir &reservoir,
+    ccl_private VolumeAtmosphereEmission &atmosphere)
 {
   if (volume_russian_roulette_termination(state, reservoir, result, vstate)) {
     return;
@@ -1677,7 +1798,11 @@ ccl_device void volume_integrate_step_scattering(
   /* Emission. */
   if (sd->flag & SD_EMISSION) {
     /* Emission = inv_sigma * (L_e + sigma_n * (inv_sigma * (L_e + sigma_n * ···))). */
-    vstate.emission += result.indirect_throughput * coeff.emission;
+    Spectrum emission = coeff.emission;
+    if (kernel_data.atmosphere_volume.enabled) {
+      emission *= volume_atmosphere_emission_at_point(kg, state, ray, vstate.t, atmosphere);
+    }
+    vstate.emission += result.indirect_throughput * emission;
 #  if defined(__DEEP_OUTPUT__) && defined(__KERNEL_GPU__)
     if (vstate.deep_expression_head != DEEP_NATIVE_INVALID_INDEX) {
       const Spectrum raw = result.indirect_throughput * coeff.emission;
@@ -2128,7 +2253,11 @@ ccl_device_forceinline void volume_integrate_homogeneous(KernelGlobals kg,
   /* Emission. */
   const Spectrum throughput = INTEGRATOR_STATE(state, path, throughput);
   if (sd->flag & SD_EMISSION) {
-    const Spectrum emission = volume_emission_integrate(&coeff, sd->flag, ray_length);
+    VolumeAtmosphereEmission atmosphere;
+    const Spectrum emission = kernel_data.atmosphere_volume.enabled ?
+                                  volume_emission_integrate_through_atmosphere(
+                                      kg, state, ray, &coeff, sd->flag, ray->tmin, ray_length, atmosphere) :
+                                  volume_emission_integrate(&coeff, sd->flag, ray_length);
     vstate.emission = throughput * emission;
     guiding_record_volume_emission(kg, state, emission);
   }
@@ -2307,6 +2436,7 @@ ccl_device_forceinline bool volume_integrate_heterogeneous(
 {
   OctreeTracing octree(ray->tmin);
   VolumeSampleReservoir reservoir(0.0f);
+  VolumeAtmosphereEmission atmosphere;
   const PathRayVisibility path_visibility = INTEGRATOR_STATE(state, path, visibility);
   const uint32_t path_flag = INTEGRATOR_STATE(state, path, flag);
   uint phase = 0;
@@ -2394,7 +2524,8 @@ ccl_device_forceinline bool volume_integrate_heterogeneous(
         kg, ray, sd, state, &rng_state, path_visibility, path_flag, octree, vstate, result);
     if (advanced) {
       const float sigma_max = octree.sigma.max * vstate.majorant_scale;
-      volume_integrate_step_scattering(kg, state, ray, sigma_max, sd, vstate, result, reservoir);
+      volume_integrate_step_scattering(
+          kg, state, ray, sigma_max, sd, vstate, result, reservoir, atmosphere);
     }
 #  if defined(__DEEP_OUTPUT__) && defined(__KERNEL_GPU__)
     if (checkpoint && (sd->flag & SD_CACHE_MISS)) {
@@ -2571,7 +2702,8 @@ ccl_device_forceinline bool integrate_volume_sample_direct_light(
 
   equiangular_coeffs->P = ls->P;
 
-  return volume_valid_direct_ray_segment(kg, ray->P, ray->D, &equiangular_coeffs->t_range, ls);
+  return volume_valid_direct_ray_segment(
+      kg, ray->P, ray->D, ray->time, &equiangular_coeffs->t_range, ls);
 }
 
 /* Determine the method to sample direct light, based on the volume property and settings. */
@@ -2671,6 +2803,14 @@ ccl_device bool volume_integrate_null_scattering(KernelGlobals kg,
 
   volume_direct_scatter_mis(ray, vstate, equiangular_coeffs, result);
 #  if __DEEP_BOUNDED_POLICY__ > 0
+  /* A null event can absorb the entire camera weight. Its endpoint then has
+   * no throughput left to capture the Fog in front of the native event. */
+  if (vstate.bounded.reason == BOUNDED_VOLUME_ZERO_EVENT && !result.indirect_scatter &&
+      INTEGRATOR_STATE(state, path, continuation_probability) > 0.0f &&
+      !(INTEGRATOR_STATE(state, path, flag) & PATH_RAY_TERMINATE_IN_NEXT_VOLUME))
+  {
+    atmosphere_deep_capture_before_absorption(kg, state, vstate.bounded.event_t - ray->tmin);
+  }
   [[maybe_unused]] const bool bounded_permit = !(sd->flag & SD_CACHE_MISS) &&
       deep_bounded_commit_volume(kg,
                                  state,
@@ -3227,6 +3367,7 @@ ccl_device_forceinline bool volume_integrate_ray_marching(
   EquiangularCoefficients equiangular_coeffs = {zero_float3(), {ray->tmin, ray->tmax}};
   VolumeStep vstep ccl_optional_struct_init;
   VolumeRayMarchingState vstate ccl_optional_struct_init;
+  VolumeAtmosphereEmission atmosphere;
   bool resumed = false;
 #  if defined(__DEEP_OUTPUT__) && defined(__KERNEL_GPU__)
   auto *checkpoint = deep_native_march_checkpoint(state);
@@ -3371,7 +3512,10 @@ ccl_device_forceinline bool volume_integrate_ray_marching(
         /* Only write emission before indirect light scatter position, since we terminate
          * stepping at that point if we have already found a direct light scatter position. */
         if (!result.indirect_scatter) {
-          const Spectrum emission = volume_emission_integrate(&coeff, closure_flag, dt);
+          const Spectrum emission = kernel_data.atmosphere_volume.enabled ?
+                                        volume_emission_integrate_through_atmosphere(
+                                            kg, state, ray, &coeff, closure_flag, vstep.t.min, dt, atmosphere) :
+                                        volume_emission_integrate(&coeff, closure_flag, dt);
           segment_emission = result.indirect_throughput * emission;
           accum_emission += segment_emission;
 #  if defined(__DEEP_OUTPUT__) && defined(__KERNEL_GPU__)
@@ -3534,6 +3678,10 @@ ccl_device_forceinline bool volume_integrate_ray_marching(
       return false;
     }
 #  endif
+  }
+
+  if (sd->flag & SD_CACHE_MISS) {
+    return true;
   }
 
 #  ifdef __DEEP_OUTPUT__
@@ -4236,7 +4384,8 @@ volume_integrate_event(KernelGlobals kg,
                        ccl_private ShaderData *sd,
                        const ccl_private RNGState *rng_state,
                        ccl_private LightSample &ls,
-                       ccl_private VolumeIntegrateResult &result)
+                       ccl_private VolumeIntegrateResult &result,
+                       ccl_global float *ccl_restrict render_buffer)
 {
 #  if defined(__PATH_GUIDING__) && PATH_GUIDING_LEVEL >= 1
   /* The current path throughput which is used later to calculate per-segment throughput. */
@@ -4257,7 +4406,35 @@ volume_integrate_event(KernelGlobals kg,
                                              INTEGRATOR_STATE(
                                                  state, path, continuation_probability);
   if (continuation_probability == 0.0f) {
+    /* The endpoint will not be shaded. Account for the atmosphere traversed by this camera ray. */
+    const float end = result.indirect_scatter ? result.indirect_t : ray->tmax;
+    const float length = (end == FLT_MAX) ? kernel_data.cam.cliplength : end - ray->tmin;
+    atmosphere_volume_process_camera_segment(kg, state, render_buffer, length);
     return VOLUME_PATH_MISSED;
+  }
+
+  if (atmosphere_volume_camera_segment_enabled(kg, state)) {
+    /* Endpoint shading handles rays that transmit through the local volume. A scatter turns the
+     * camera ray inside the volume, so only that scattering path must finish here. */
+    const bool shared_scatter = result.direct_scatter && result.indirect_scatter &&
+                                result.direct_t == result.indirect_t;
+    float3 direct_transmittance = one_float3();
+    if (result.direct_scatter && !shared_scatter) {
+      /* The direct estimate needs the prefix before the continuing ray commits its segment. */
+      direct_transmittance = atmosphere_volume_camera_transmittance(
+          kg, state, result.direct_t - ray->tmin);
+    }
+    if (result.indirect_scatter) {
+      const float3 transmittance = atmosphere_volume_process_camera_segment(
+          kg, state, render_buffer, result.indirect_t - ray->tmin);
+      result.indirect_throughput *= rgb_to_spectrum(transmittance);
+      if (shared_scatter) {
+        direct_transmittance = transmittance;
+      }
+    }
+    if (result.direct_scatter) {
+      result.direct_throughput *= rgb_to_spectrum(direct_transmittance);
+    }
   }
 
   /* Direct light. */
@@ -4267,10 +4444,11 @@ volume_integrate_event(KernelGlobals kg,
 #  if defined(__PATH_GUIDING__)
     if (kernel_data.integrator.use_guiding) {
 #    if PATH_GUIDING_LEVEL >= 1
-      if (result.direct_sample_method == VOLUME_SAMPLE_DISTANCE) {
-        /* If the direct scatter event is generated using VOLUME_SAMPLE_DISTANCE the direct event
-         * will happen at the same position as the indirect event and the direct light contribution
-         * will contribute to the position of the next path segment. */
+      if (result.direct_sample_method == VOLUME_SAMPLE_DISTANCE && result.indirect_scatter) {
+        /* If the direct scatter event is generated using VOLUME_SAMPLE_DISTANCE together with an
+         * indirect event the direct event will happen at the same position as the indirect event
+         * and the direct light contribution will contribute to the position of the next path
+         * segment. */
         const float3 transmittance_weight = spectrum_to_rgb(
             safe_divide_color(result.indirect_throughput, initial_throughput));
         guiding_record_volume_transmission(kg, state, transmittance_weight);
@@ -4279,11 +4457,16 @@ volume_integrate_event(KernelGlobals kg,
         unlit_throughput = result.indirect_throughput / continuation_probability;
         rand_phase_guiding = path_state_rng_1D(kg, rng_state, PRNG_VOLUME_PHASE_GUIDING_DISTANCE);
       }
-      else if (result.direct_sample_method == VOLUME_SAMPLE_EQUIANGULAR) {
-        /* If the direct scatter event is generated using VOLUME_SAMPLE_EQUIANGULAR the direct
-         * event will happen at a separate position as the indirect event and the direct light
-         * contribution will contribute to the position of the current/previous path segment. The
-         * unlit_throughput has to be adjusted to include the scattering at the previous segment.
+      else if (result.direct_sample_method == VOLUME_SAMPLE_EQUIANGULAR ||
+               !result.indirect_scatter)
+      {
+        /* If the direct scatter event is generated using VOLUME_SAMPLE_EQUIANGULAR or no indirect
+         * scattering event is generated the direct event will happen at a separate position as the
+         * indirect event or no additional volume scattering event will be generated (e.g., if we
+         * reached the maximum volume bounce or max volume bounce is set to 0). In this case the
+         * direct light contribution will contribute to the position of the current/previous path
+         * segment. The unlit_throughput has to be adjusted to include the scattering at the
+         * previous segment.
          */
         float3 scatterEval = one_float3();
         if (INTEGRATOR_STATE(state, guiding, path_segment)) {
@@ -4479,7 +4662,7 @@ ccl_device VolumeIntegrateEvent volume_integrate(KernelGlobals kg,
     return VOLUME_PATH_PAUSED;
   }
 
-  return volume_integrate_event(kg, state, ray, &sd, &rng_state, ls, result);
+  return volume_integrate_event(kg, state, ray, &sd, &rng_state, ls, result, render_buffer);
 }
 
 ccl_device VolumeIntegrateEvent
@@ -4542,7 +4725,7 @@ volume_integrate_ray_marching(KernelGlobals kg,
     return VOLUME_PATH_CACHE_MISS;
   }
 
-  return volume_integrate_event(kg, state, ray, &sd, &rng_state, ls, result);
+  return volume_integrate_event(kg, state, ray, &sd, &rng_state, ls, result, render_buffer);
 }
 
 #endif

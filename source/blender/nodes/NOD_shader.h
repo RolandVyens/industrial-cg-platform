@@ -12,6 +12,18 @@
 
 namespace blender {
 
+/* Serialized Atmosphere Volume node-socket contract. Cycles validates its mirrored standalone
+ * fallback against these values at compile time. */
+inline constexpr int NODE_ATMOSPHERE_VOLUME_SAMPLES_DEFAULT = 32;
+inline constexpr int NODE_ATMOSPHERE_VOLUME_SAMPLES_MIN = 1;
+inline constexpr int NODE_ATMOSPHERE_VOLUME_SAMPLES_MAX = 32;
+inline constexpr int NODE_ATMOSPHERE_VOLUME_SAMPLES_PER_LIGHT_DEFAULT = 8;
+inline constexpr int NODE_ATMOSPHERE_VOLUME_SAMPLES_PER_LIGHT_MIN = 1;
+inline constexpr int NODE_ATMOSPHERE_VOLUME_SAMPLES_PER_LIGHT_MAX = 64;
+inline constexpr float NODE_ATMOSPHERE_VOLUME_ERROR_TOLERANCE_DEFAULT = 0.01f;
+inline constexpr float NODE_ATMOSPHERE_VOLUME_ERROR_TOLERANCE_MIN = 0.0001f;
+inline constexpr float NODE_ATMOSPHERE_VOLUME_ERROR_TOLERANCE_MAX = 0.1f;
+
 extern struct bke::bNodeTreeType *ntreeType_Shader;
 
 void register_node_type_sh_custom_group(bke::bNodeType *ntype);

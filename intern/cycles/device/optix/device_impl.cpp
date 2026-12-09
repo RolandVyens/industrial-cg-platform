@@ -1960,8 +1960,14 @@ void OptiXDevice::build_bvh(BVH *bvh, Progress &progress, bool refit)
 
         OptixSRTData *const srt_data = motion_transform->srtData;
         array<DecomposedTransform> decomp(ob->get_motion().size());
-        transform_motion_decompose(
-            decomp.data(), ob->get_motion().data(), ob->get_motion().size());
+        if (!transform_motion_decompose(decomp.data(),
+                                        ob->get_motion().data(),
+                                        ob->get_motion().size(),
+                                        ob->get_motion_pivot()))
+        {
+          progress.set_error("Invalid OptiX instance motion transform: " + ob->name.string());
+          return;
+        }
 
         for (size_t i = 0; i < ob->get_motion().size(); ++i) {
           /* Scale. */
@@ -1973,14 +1979,11 @@ void OptiXDevice::build_bvh(BVH *bvh, Progress &progress, bool refit)
           srt_data[i].a = decomp[i].z.x; /* scale.x.y */
           srt_data[i].b = decomp[i].z.y; /* scale.x.z */
           srt_data[i].c = decomp[i].w.x; /* scale.y.z */
-          assert(decomp[i].z.z == 0.0f); /* scale.y.x */
-          assert(decomp[i].w.y == 0.0f); /* scale.z.x */
-          assert(decomp[i].w.z == 0.0f); /* scale.z.y */
 
           /* Pivot point. */
-          srt_data[i].pvx = 0.0f;
-          srt_data[i].pvy = 0.0f;
-          srt_data[i].pvz = 0.0f;
+          srt_data[i].pvx = decomp[i].z.z;
+          srt_data[i].pvy = decomp[i].w.y;
+          srt_data[i].pvz = decomp[i].w.z;
 
           /* Rotation. */
           srt_data[i].qx = decomp[i].x.x;

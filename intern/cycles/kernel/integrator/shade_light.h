@@ -6,6 +6,7 @@
 
 #include "kernel/film/light_passes.h"
 
+#include "kernel/integrator/atmosphere_volume.h"
 #include "kernel/integrator/path_state.h"
 #include "kernel/integrator/state_flow.h"
 #include "kernel/light/light.h"
@@ -23,8 +24,6 @@ ccl_device_inline ShaderEvalResult integrate_light_forward(
   Intersection isect ccl_optional_struct_init;
   integrator_state_read_isect(state, &isect);
 
-  guiding_record_light_surface_segment(kg, state, &isect);
-
   const float3 ray_P = INTEGRATOR_STATE(state, ray, P);
   const float3 ray_D = INTEGRATOR_STATE(state, ray, D);
   const float ray_time = INTEGRATOR_STATE(state, ray, time);
@@ -32,31 +31,37 @@ ccl_device_inline ShaderEvalResult integrate_light_forward(
   const uint32_t path_flag = INTEGRATOR_STATE(state, path, flag);
   const float3 N = INTEGRATOR_STATE(state, path, mis_origin_n);
 
-  /* Advance ray to new start distance. */
-  INTEGRATOR_STATE_WRITE(state, ray, tmin) = intersection_t_offset(isect.t);
-
   const LightEval light_eval = light_eval_from_intersection(
-      kg, &isect, ray_P, ray_D, N, path_flag);
-  if (light_eval.eval_fac == 0.0f) {
-    return SHADER_EVAL_EMPTY;
-  }
+      kg, &isect, ray_P, ray_D, N, path_flag, ray_time);
+  bool evaluate_emission = light_eval.eval_fac != 0.0f;
 
   /* Use visibility flag to skip lights. */
 #ifdef __PASSES__
-  {
+  if (evaluate_emission) {
     const ccl_global KernelLight *klight = &kernel_data_fetch(lights, isect.prim);
-    if (!is_light_shader_visible_to_path(klight->shader_id, path_visibility, path_flag)) {
-      return SHADER_EVAL_EMPTY;
-    }
+    evaluate_emission = is_light_shader_visible_to_path(
+        klight->shader_id, path_visibility, path_flag);
   }
 #endif
 
-  /* Evaluate light shader. */
-  Spectrum shader_eval;
-  const ShaderEvalResult eval_result = light_sample_shader_eval_forward(
-      kg, state, isect.prim, ray_P, ray_D, isect.t, ray_time, shader_eval);
-  if (eval_result == SHADER_EVAL_CACHE_MISS) {
-    return SHADER_EVAL_CACHE_MISS;
+  Spectrum shader_eval = zero_spectrum();
+  if (evaluate_emission) {
+    const ShaderEvalResult eval_result = light_sample_shader_eval_forward(
+        kg, state, isect.prim, ray_P, ray_D, isect.t, ray_time, shader_eval);
+    if (eval_result == SHADER_EVAL_CACHE_MISS) {
+      return SHADER_EVAL_CACHE_MISS;
+    }
+  }
+
+  /* Once shader evaluation can no longer retry, finish the incoming segment before writing
+   * emission and advancing the ray. A non-emitting hit still splits this camera ray. */
+  guiding_record_light_surface_segment(kg, state, &isect);
+  const float atmosphere_segment_length = atmosphere_volume_camera_segment_length(state, isect.t);
+  atmosphere_volume_process_camera_segment(kg, state, render_buffer, atmosphere_segment_length);
+  INTEGRATOR_STATE_WRITE(state, ray, tmin) = intersection_t_offset(isect.t);
+
+  if (!evaluate_emission) {
+    return SHADER_EVAL_EMPTY;
   }
   const float3 eval = shader_eval * light_eval.eval_fac;
   if (is_zero(eval)) {
@@ -147,10 +152,40 @@ ccl_device ShaderEvalResult integrate_light_nee(KernelGlobals kg, IntegratorShad
   integrator_state_read_shadow_ray_self(state, &ray);
 
   Intersection isect = {};
-  isect.object = ray.self.light_object;
-  isect.prim = ray.self.light_prim;
-  isect.type = kernel_data_fetch(objects, isect.object).primitive_type;
-  isect.t = ray.tmax;
+
+#ifdef __SHADOW_LINKING__
+  const bool is_shadow_linking = INTEGRATOR_STATE(state, shadow_path, flag) &
+                                 PATH_RAY_SHADOW_FOR_LIGHT_LINKING;
+
+  if (is_shadow_linking) {
+    /* Shadow linking stores the intersection in the shadow state,
+     * so it can be used directly. This can be any type of primitive. */
+    integrator_state_read_shadow_light_isect(state, &isect);
+  }
+  else
+#endif
+  {
+    /* NEE sampling from shade_surface only does lights and triangles. Here we
+     * have to recover the triangle UV from the ray, since the shadow state
+     * isect is used by shadow ray intersection and we want to save memory. */
+    isect.object = ray.self.light_object;
+    isect.prim = ray.self.light_prim;
+    isect.type = kernel_data_fetch(objects, isect.object).primitive_type;
+    isect.t = ray.tmax;
+
+    if (isect.type & PRIMITIVE_TRIANGLE) {
+      /* Triangles. */
+      const float2 uv = triangle_light_uv(kg, isect.object, isect.prim, ray.time, ray.P, ray.D);
+      isect.u = uv.x;
+      isect.v = uv.y;
+    }
+    else {
+      /* No NEE sampling for curves, points, etc. */
+      kernel_assert(isect.type == PRIMITIVE_LAMP);
+      isect.u = 0.0f;
+      isect.v = 0.0f;
+    }
+  }
 
   kernel_assert(isect.object != OBJECT_NONE);
   kernel_assert(isect.prim != PRIM_NONE);
@@ -184,7 +219,7 @@ ccl_device ShaderEvalResult integrate_light_nee(KernelGlobals kg, IntegratorShad
       const float3 P = (ray.tmax == FLT_MAX) ? -ray.D : ray.P + ray.tmax * ray.D;
       float3 Ng = zero_float3();
       float2 uv = zero_float2();
-      light_normal_uv_from_position(kg, klight, P, ray.D, Ng, uv);
+      light_normal_uv_from_position(kg, klight, P, ray.D, ray.time, Ng, uv);
 
       shader_setup_from_sample(kg,
                                emission_sd,
@@ -203,12 +238,6 @@ ccl_device ShaderEvalResult integrate_light_nee(KernelGlobals kg, IntegratorShad
     }
   }
   else {
-    /* Triangles.
-     * Compute UV on demand so we don't have to store it in integrator state. */
-    const float2 uv = triangle_light_uv(kg, isect.object, isect.prim, ray.time, ray.P, ray.D);
-    isect.u = uv.x;
-    isect.v = uv.y;
-
     shader_setup_from_ray(kg, emission_sd, &ray, &isect);
   }
 
@@ -267,6 +296,12 @@ ccl_device void integrator_shade_light_nee(KernelGlobals kg,
     integrator_shadow_path_terminate(state, DEVICE_KERNEL_INTEGRATOR_SHADE_LIGHT_NEE);
   }
   else {
+    if (film_is_atmosphere_shadow(state)) {
+      /* The light node reads the unshortened emitter endpoint. Apply the visibility epsilon
+       * only after a successful shader evaluation so texture-cache retries see the same point. */
+      INTEGRATOR_STATE_WRITE(state, shadow_ray, tmax) = atmosphere_volume_shadow_end(
+          INTEGRATOR_STATE(state, shadow_ray, tmax));
+    }
     if (kernel_data.integrator.light_flags & KERNEL_INTEGRATOR_SHADOW_COLOR) {
       /* The full light evaluation is now part of the throughput. Store it as the unshadowed value
        * so shadow color only affects occlusion, not light intensity. */

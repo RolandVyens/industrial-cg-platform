@@ -79,8 +79,11 @@ ccl_device_inline void deep_camera_capture_projection(KernelGlobals kg,
     return;
   Transform matrix = kernel_data.cam.cameratoworld;
   if (kernel_data.cam.num_motion_steps)
-    transform_motion_array_interpolate(&matrix, kernel_data_array(camera_motion),
-                                       kernel_data.cam.num_motion_steps, ray->time);
+    transform_motion_array_interpolate(&matrix,
+                                       kernel_data_array(camera_motion),
+                                       kernel_data.cam.num_motion_steps,
+                                       ray->time,
+                                       motion_use_linear_quaternion());
   const Transform depth = kernel_data.cam.worldtocamera;
   const float dz = transform_direction(&depth, ray->D).z;
   if (!(dz > 0)) return;
@@ -447,9 +450,6 @@ ccl_device_inline Spectrum integrate_camera_sample(KernelGlobals kg,
   return camera_sample(kg, x, y, rand_filter, rand_time, rand_lens, ray, r_cache_miss, deep_raster);
 }
 
-/* Return false to indicate that this pixel is finished.
- * Used by CPU implementation to not attempt to sample pixel for multiple samples once its known
- * that the pixel did converge. */
 ccl_device bool integrator_init_from_camera(KernelGlobals kg,
                                             IntegratorState state,
                                             const ccl_global KernelWorkTile *ccl_restrict tile,

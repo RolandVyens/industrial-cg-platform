@@ -49,8 +49,12 @@ ccl_device float3 compute_v(
 {
   const float3 unnormalized_v0 = P - centroid;
   const float3 unnormalized_v1 = unnormalized_v0 + D * fminf(t, 1e12f);
+  if (is_zero(unnormalized_v0) || is_zero(unnormalized_v1))
+    return bcone_axis;
   const float3 v0 = normalize(unnormalized_v0);
   const float3 v1 = normalize(unnormalized_v1);
+  if (is_zero(cross(v0, v1)))
+    return dot(v0, v1) < 0.0f ? bcone_axis : v0;
 
   const float3 o0 = v0;
   float3 o1;
@@ -59,7 +63,10 @@ ccl_device float3 compute_v(
 
   const float dot_o0_a = dot(o0, bcone_axis);
   const float dot_o1_a = dot(o1, bcone_axis);
-  const float inv_len = inversesqrtf(sqr(dot_o0_a) + sqr(dot_o1_a));
+  const float length_squared = sqr(dot_o0_a) + sqr(dot_o1_a);
+  if (length_squared == 0.0f)
+    return v0;
+  const float inv_len = inversesqrtf(length_squared);
   const float cos_phi0 = dot_o0_a * inv_len;
 
   return (dot_o1_a < 0 || dot(v0, v1) > cos_phi0) ? (dot_o0_a > dot(v1, bcone_axis) ? v0 : v1) :
@@ -137,6 +144,9 @@ ccl_device void light_tree_importance(const float3 N_or_D,
   max_importance = 0.0f;
   min_importance = 0.0f;
 
+  if (energy == 0.0f)
+    return;
+
   const float sin_theta_u = sin_from_cos(cos_theta_u);
 
   /* cos(theta_i') in the paper, omitted for volume. */
@@ -164,6 +174,16 @@ ccl_device void light_tree_importance(const float3 N_or_D,
 
     /* cos_max_incidence_angle = cos(min{theta_i + theta_u, pi}) */
     cos_max_incidence_angle = fmaxf(cos_theta_i * cos_theta_u - sin_theta_i * sin_theta_u, 0.0f);
+  }
+
+  /* Full orientation bounds contain an aligned normal in every direction.
+   * Their upper outgoing cosine is exactly one and lower importance is zero. */
+  if (bcone.theta_o >= M_PI_F) {
+    max_importance = fabsf(cos_min_incidence_angle * energy *
+                           (in_volume_segment ?
+                                theta_d / (min_distance > 0 ? min_distance : 1.0f) :
+                                1.0f / (min_distance > 0 ? sqr(min_distance) : 1.0f)));
+    return;
   }
 
   float cos_theta;
@@ -213,7 +233,9 @@ ccl_device void light_tree_importance(const float3 N_or_D,
   const float f_a = 1.0f;
   /* Use `(theta_b - theta_a) / d` for volume, see Eq. (4) in the paper. */
   max_importance = fabsf(f_a * cos_min_incidence_angle * energy * cos_min_outgoing_angle *
-                         (in_volume_segment ? theta_d / min_distance : 1.0f / sqr(min_distance)));
+                         (in_volume_segment ?
+                              theta_d / (min_distance > 0 ? min_distance : 1.0f) :
+                              1.0f / (min_distance > 0 ? sqr(min_distance) : 1.0f)));
 
   /* TODO: compute proper min importance for volume. */
   if (in_volume_segment) {
@@ -234,7 +256,7 @@ ccl_device void light_tree_importance(const float3 N_or_D,
     cos_max_outgoing_angle = cos_theta_plus_theta_u * cos_theta_o -
                              sin_theta_plus_theta_u * sin_theta_o;
     min_importance = fabsf(f_a * cos_max_incidence_angle * energy * cos_max_outgoing_angle /
-                           sqr(max_distance));
+                           (max_distance > 0 ? sqr(max_distance) : 1.0f));
   }
 }
 
@@ -242,11 +264,29 @@ template<bool in_volume_segment>
 ccl_device bool compute_emitter_centroid_and_dir(KernelGlobals kg,
                                                  const ccl_global KernelLightTreeEmitter *kemitter,
                                                  const float3 P,
+                                                 const float time,
+                                                 const bool moving,
+                                                 ccl_private LightParams &params,
                                                  ccl_private float3 &centroid,
                                                  ccl_private packed_float3 &dir)
 {
   if (is_light(kemitter)) {
     const ccl_global KernelLight *klight = &kernel_data_fetch(lights, ~(kemitter->light.id));
+    if (moving) {
+      light_prepare(kg, klight, time, &params);
+      centroid = params.co;
+      if (klight->type == LIGHT_SPOT)
+        dir = params.spot.dir;
+      else if (klight->type == LIGHT_AREA)
+        dir = params.area.dir;
+      else if (klight->type == LIGHT_SUN)
+        dir = centroid;
+      else
+        dir = safe_normalize(P - centroid);
+      if (klight->type == LIGHT_POINT && is_zero(make_float3(dir)))
+        dir = make_float3(0, 0, 1);
+      return params.valid;
+    }
     centroid = klight->co;
 
     switch (klight->type) {
@@ -256,6 +296,8 @@ ccl_device bool compute_emitter_centroid_and_dir(KernelGlobals kg,
       case LIGHT_POINT:
         /* Disk-oriented normal. */
         dir = safe_normalize(P - centroid);
+        if (is_zero(make_float3(dir)))
+          dir = make_float3(0, 0, 1);
         break;
       case LIGHT_AREA:
         dir = klight->area.dir;
@@ -318,7 +360,7 @@ ccl_device void light_tree_node_importance(const float3 P,
   float theta_d;
   if (knode->type == LIGHT_TREE_DISTANT) {
     point_to_centroid = -bcone.axis;
-    cos_theta_u = fast_cosf(bcone.theta_o + bcone.theta_e);
+    cos_theta_u = fast_cosf(fminf(bcone.theta_o + bcone.theta_e, M_PI_F));
     distance = 1.0f;
     /* For distant lights, the integral in Eq. (4) gives the ray length. */
     if (t == FLT_MAX) {
@@ -355,7 +397,8 @@ ccl_device void light_tree_node_importance(const float3 P,
       }
 
       /* Vector that forms a minimal angle with the emitter centroid. */
-      point_to_centroid = -compute_v(centroid, P, D, bcone.axis, t);
+      point_to_centroid = bcone.theta_o >= M_PI_F ? zero_float3() :
+                                                    -compute_v(centroid, P, D, bcone.axis, t);
       cos_theta_u = light_tree_cos_bound_subtended_angle(bbox, centroid, closest_point);
     }
     else {
@@ -371,7 +414,7 @@ ccl_device void light_tree_node_importance(const float3 P,
         return;
       }
 
-      point_to_centroid = normalize_len(centroid - P, &distance);
+      point_to_centroid = safe_normalize_len(centroid - P, &distance);
       cos_theta_u = light_tree_cos_bound_subtended_angle(bbox, centroid, P);
       theta_d = 1.0f;
     }
@@ -391,6 +434,8 @@ ccl_device void light_tree_node_importance(const float3 P,
                                            theta_d,
                                            max_importance,
                                            min_importance);
+  if (knode->flags & LIGHT_TREE_HAS_MOTION)
+    min_importance = 0.0f;
 }
 
 template<bool in_volume_segment>
@@ -398,6 +443,7 @@ ccl_device void light_tree_emitter_importance(KernelGlobals kg,
                                               const float3 P,
                                               const float3 N_or_D,
                                               const float t,
+                                              const float time,
                                               const bool has_transmission,
                                               const int emitter_index,
                                               ccl_private float &max_importance,
@@ -427,8 +473,13 @@ ccl_device void light_tree_emitter_importance(KernelGlobals kg,
   float3 centroid;
   float3 point_to_centroid;
   float3 P_c = P;
+  LightParams params;
+  bool moving = false;
+  if ((kernel_data.integrator.light_flags & KERNEL_INTEGRATOR_LIGHT_MOTION) && is_light(kemitter))
+    moving = light_has_motion(&kernel_data_fetch(lights, ~(kemitter->light.id)));
 
-  if (!compute_emitter_centroid_and_dir<in_volume_segment>(kg, kemitter, P, centroid, bcone.axis))
+  if (!compute_emitter_centroid_and_dir<in_volume_segment>(
+          kg, kemitter, P, time, moving, params, centroid, bcone.axis))
   {
     return;
   }
@@ -457,20 +508,44 @@ ccl_device void light_tree_emitter_importance(KernelGlobals kg,
   else {
     kernel_assert(is_light(kemitter));
     const ccl_global KernelLight *klight = &kernel_data_fetch(lights, ~(kemitter->light.id));
+    if (moving) {
+      bcone.theta_o = 0.0f;
+      if (klight->type == LIGHT_AREA) {
+        energy = klight->area.tree_energy;
+        if (!(klight->motion_descriptor & LIGHT_MOTION_NORMALIZE))
+          energy *= params.area.len_u * params.area.len_v *
+                    ((klight->motion_descriptor & LIGHT_MOTION_ELLIPSE) ? M_PI_4_F : 1.0f);
+      }
+      else if (klight->type == LIGHT_POINT || klight->type == LIGHT_SPOT) {
+        energy = klight->spot.tree_energy;
+        if (!(klight->motion_descriptor & LIGHT_MOTION_NORMALIZE)) {
+          const float area = 4.0f * M_PI_F * sqr(params.spot.radius);
+          energy *= area == 0.0f ? 4.0f : area;
+        }
+        if (klight->type == LIGHT_SPOT)
+          bcone.theta_e = safe_acosf(params.spot.cos_half_larger_spread);
+      }
+    }
+    else {
+      /* Static lights keep native parameter preparation after the segment math. */
+      light_prepare_static(klight, time, &params);
+      if (!params.valid)
+        return;
+    }
     switch (klight->type) {
       /* Function templates only modifies cos_theta_u when in_volume_segment = true. */
       case LIGHT_SPOT:
         is_visible = spot_light_tree_parameters<in_volume_segment>(
-            klight, centroid, P_c, bcone, cos_theta_u, distance, point_to_centroid, energy);
+            &params, centroid, P_c, bcone, cos_theta_u, distance, point_to_centroid, energy);
         break;
       case LIGHT_POINT:
         is_visible = point_light_tree_parameters<in_volume_segment>(
-            klight, centroid, P_c, cos_theta_u, distance, point_to_centroid);
+            &params, centroid, P_c, cos_theta_u, distance, point_to_centroid);
         bcone.theta_o = 0.0f;
         break;
       case LIGHT_AREA:
         is_visible = area_light_tree_parameters<in_volume_segment>(
-            klight, centroid, P_c, N_or_D, bcone.axis, cos_theta_u, distance, point_to_centroid);
+            &params, centroid, P_c, N_or_D, bcone.axis, cos_theta_u, distance, point_to_centroid);
         break;
       case LIGHT_BACKGROUND:
         is_visible = background_light_tree_parameters<in_volume_segment>(
@@ -492,7 +567,8 @@ ccl_device void light_tree_emitter_importance(KernelGlobals kg,
 
   if (in_volume_segment) {
     /* Vector that forms a minimal angle with the emitter centroid. */
-    point_to_centroid = -compute_v(centroid, P, N_or_D, bcone.axis, t);
+    point_to_centroid = bcone.theta_o >= M_PI_F ? zero_float3() :
+                                                  -compute_v(centroid, P, N_or_D, bcone.axis, t);
 
     if (is_light(kemitter)) {
       const ccl_global KernelLight *klight = &kernel_data_fetch(lights, ~(kemitter->light.id));
@@ -522,6 +598,7 @@ ccl_device void light_tree_child_importance(KernelGlobals kg,
                                             const float3 P,
                                             const float3 N_or_D,
                                             const float t,
+                                            const float time,
                                             const bool has_transmission,
                                             const ccl_global KernelLightTreeNode *knode,
                                             ccl_private float &max_importance,
@@ -535,6 +612,7 @@ ccl_device void light_tree_child_importance(KernelGlobals kg,
                                                      P,
                                                      N_or_D,
                                                      t,
+                                                     time,
                                                      has_transmission,
                                                      knode->leaf.first_emitter,
                                                      max_importance,
@@ -595,6 +673,7 @@ ccl_device int light_tree_cluster_select_emitter(KernelGlobals kg,
                                                  ccl_private float3 &P,
                                                  ccl_private float3 &N_or_D,
                                                  ccl_private float &t,
+                                                 const float time,
                                                  const bool has_transmission,
                                                  ccl_private int *node_index,
                                                  ccl_private float *pdf_factor)
@@ -619,7 +698,7 @@ ccl_device int light_tree_cluster_select_emitter(KernelGlobals kg,
     /* maximum importance = importance[0], minimum importance = importance[1] */
     float importance[2];
     light_tree_emitter_importance<in_volume_segment>(
-        kg, P, N_or_D, t, has_transmission, current_index, importance[0], importance[1]);
+        kg, P, N_or_D, t, time, has_transmission, current_index, importance[0], importance[1]);
 
     sample_reservoir(current_index,
                      importance[!sample_max],
@@ -659,8 +738,15 @@ ccl_device int light_tree_cluster_select_emitter(KernelGlobals kg,
       }
 
       float discard;
-      light_tree_emitter_importance<in_volume_segment>(
-          kg, P, N_or_D, t, has_transmission, selected_index, selected_importance[0], discard);
+      light_tree_emitter_importance<in_volume_segment>(kg,
+                                                       P,
+                                                       N_or_D,
+                                                       t,
+                                                       time,
+                                                       has_transmission,
+                                                       selected_index,
+                                                       selected_importance[0],
+                                                       discard);
     }
   }
 
@@ -691,6 +777,7 @@ ccl_device bool get_left_probability(KernelGlobals kg,
                                      const float3 P,
                                      const float3 N_or_D,
                                      const float t,
+                                     const float time,
                                      const bool has_transmission,
                                      const int left_index,
                                      const int right_index,
@@ -704,9 +791,9 @@ ccl_device bool get_left_probability(KernelGlobals kg,
   float min_right_importance;
   float max_right_importance;
   light_tree_child_importance<in_volume_segment>(
-      kg, P, N_or_D, t, has_transmission, left, max_left_importance, min_left_importance);
+      kg, P, N_or_D, t, time, has_transmission, left, max_left_importance, min_left_importance);
   light_tree_child_importance<in_volume_segment>(
-      kg, P, N_or_D, t, has_transmission, right, max_right_importance, min_right_importance);
+      kg, P, N_or_D, t, time, has_transmission, right, max_right_importance, min_right_importance);
 
   const float total_max_importance = max_left_importance + max_right_importance;
   if (total_max_importance == 0.0f) {
@@ -745,6 +832,7 @@ ccl_device bool light_tree_sample(KernelGlobals kg,
                                   const float3 P,
                                   float3 N_or_D,
                                   float t,
+                                  const float time,
                                   const int object_receiver,
                                   const int shader_flags,
                                   ccl_private LightSample *ls)
@@ -768,8 +856,15 @@ ccl_device bool light_tree_sample(KernelGlobals kg,
 
     if (is_leaf(knode)) {
       /* At a leaf node, we pick an emitter. */
-      selected_emitter = light_tree_cluster_select_emitter<in_volume_segment>(
-          kg, rand_selection, local_P, N_or_D, t, has_transmission, &node_index, &pdf_selection);
+      selected_emitter = light_tree_cluster_select_emitter<in_volume_segment>(kg,
+                                                                              rand_selection,
+                                                                              local_P,
+                                                                              N_or_D,
+                                                                              t,
+                                                                              time,
+                                                                              has_transmission,
+                                                                              &node_index,
+                                                                              &pdf_selection);
 
       if (selected_emitter < 0) {
         return false;
@@ -790,7 +885,7 @@ ccl_device bool light_tree_sample(KernelGlobals kg,
 
     float left_prob;
     if (!get_left_probability<in_volume_segment>(
-            kg, local_P, N_or_D, t, has_transmission, left_index, right_index, left_prob))
+            kg, local_P, N_or_D, t, time, has_transmission, left_index, right_index, left_prob))
     {
       return false; /* Both child nodes have zero importance. */
     }
@@ -815,6 +910,7 @@ ccl_device float light_tree_pdf(KernelGlobals kg,
                                 float3 P,
                                 float3 N,
                                 const float dt,
+                                const float time,
                                 const uint32_t path_flag,
                                 const int object_emitter,
                                 const uint index_emitter,
@@ -868,7 +964,7 @@ ccl_device float light_tree_pdf(KernelGlobals kg,
         float max_importance;
         float min_importance;
         light_tree_emitter_importance<in_volume_segment>(
-            kg, P, N, dt, has_transmission, emitter, max_importance, min_importance);
+            kg, P, N, dt, time, has_transmission, emitter, max_importance, min_importance);
         num_has_importance += (max_importance > 0);
         if (emitter == target_emitter) {
           target_max_importance = max_importance;
@@ -907,7 +1003,7 @@ ccl_device float light_tree_pdf(KernelGlobals kg,
 
     float left_prob;
     if (!get_left_probability<in_volume_segment>(
-            kg, P, N, dt, has_transmission, left_index, right_index, left_prob))
+            kg, P, N, dt, time, has_transmission, left_index, right_index, left_prob))
     {
       return 0.0f;
     }
@@ -931,6 +1027,7 @@ ccl_device float light_tree_pdf(KernelGlobals kg,
                                 float3 P,
                                 const float3 N,
                                 const float dt,
+                                const float time,
                                 const PathRayVisibility path_visibility,
                                 const uint32_t path_flag,
                                 const int emitter_object,
@@ -942,11 +1039,11 @@ ccl_device float light_tree_pdf(KernelGlobals kg,
     const float3 D = normalize(D_times_t);
     P = P - D_times_t;
     return light_tree_pdf<true>(
-        kg, P, D, dt, path_flag, emitter_object, emitter_id, object_receiver);
+        kg, P, D, dt, time, path_flag, emitter_object, emitter_id, object_receiver);
   }
 
   return light_tree_pdf<false>(
-      kg, P, N, 0.0f, path_flag, emitter_object, emitter_id, object_receiver);
+      kg, P, N, 0.0f, time, path_flag, emitter_object, emitter_id, object_receiver);
 }
 
 CCL_NAMESPACE_END

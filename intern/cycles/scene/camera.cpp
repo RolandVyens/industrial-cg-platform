@@ -29,6 +29,17 @@
 
 CCL_NAMESPACE_BEGIN
 
+static bool shutter_curve_is_uniform(const array<float> &curve)
+{
+  if (curve.empty()) {
+    return true;
+  }
+  const float weight = curve[0];
+  return weight > 0.0f && isfinite_safe(weight) &&
+         std::all_of(
+             curve.begin(), curve.end(), [weight](const float value) { return value == weight; });
+}
+
 static float shutter_curve_eval(float x, array<float> &shutter_curve)
 {
   if (shutter_curve.size() == 0) {
@@ -74,6 +85,7 @@ NODE_DEFINE(Camera)
 
   SOCKET_TRANSFORM(matrix, "Matrix", transform_identity());
   SOCKET_TRANSFORM_ARRAY(motion, "Motion", array<Transform>());
+  SOCKET_POINT(motion_pivot, "Motion Pivot", zero_float3());
 
   SOCKET_FLOAT(aperture_ratio, "Aperture Ratio", 1.0f);
 
@@ -191,6 +203,7 @@ Camera::Camera() : Node(get_node_type())
   previous_need_motion = -1;
 
   memset((void *)&kernel_camera, 0, sizeof(kernel_camera));
+  kernel_camera.shutter_table_offset = TABLE_OFFSET_INVALID;
 }
 
 Camera::~Camera() = default;
@@ -211,7 +224,7 @@ void Camera::compute_auto_viewplane()
   }
 }
 
-void Camera::update(Scene *scene)
+bool Camera::update(Scene *scene)
 {
   const Scene::MotionType need_motion = scene->need_motion();
 
@@ -222,8 +235,8 @@ void Camera::update(Scene *scene)
     need_device_update = true;
   }
 
-  if (!is_modified()) {
-    return;
+  if (!is_modified() && previous_need_motion == need_motion) {
+    return true;
   }
 
   const scoped_callback_timer timer([scene](double time) {
@@ -403,7 +416,11 @@ void Camera::update(Scene *scene)
   else if (need_motion == Scene::MOTION_BLUR) {
     if (have_motion) {
       kernel_camera_motion.resize(motion.size());
-      transform_motion_decompose(kernel_camera_motion.data(), motion.data(), motion.size());
+      if (!transform_motion_decompose(
+              kernel_camera_motion.data(), motion.data(), motion.size(), motion_pivot))
+      {
+        return false;
+      }
       kcam->num_motion_steps = motion.size();
     }
 
@@ -504,6 +521,7 @@ void Camera::update(Scene *scene)
   need_device_update = true;
   need_flags_update = true;
   previous_need_motion = need_motion;
+  return true;
 }
 
 void Camera::update_interactive_motion()
@@ -520,12 +538,13 @@ void Camera::update_interactive_motion()
   set_fov_pre(fov);
 }
 
-void Camera::device_update(Device * /*device*/, DeviceScene *dscene, Scene *scene)
+bool Camera::device_update(Device * /*device*/, DeviceScene *dscene, Scene *scene)
 {
-  update(scene);
+  if (!update(scene))
+    return false;
 
   if (!need_device_update) {
-    return;
+    return true;
   }
 
   const scoped_callback_timer timer([scene](double time) {
@@ -535,7 +554,8 @@ void Camera::device_update(Device * /*device*/, DeviceScene *dscene, Scene *scen
   });
 
   scene->lookup_tables->remove_table(&shutter_table_offset);
-  if (kernel_camera.shuttertime != -1.0f) {
+  kernel_camera.shutter_table_offset = TABLE_OFFSET_INVALID;
+  if (kernel_camera.shuttertime != -1.0f && !shutter_curve_is_uniform(shutter_curve)) {
     vector<float> shutter_table;
     util_cdf_inverted(
         SHUTTER_TABLE_SIZE,
@@ -559,6 +579,7 @@ void Camera::device_update(Device * /*device*/, DeviceScene *dscene, Scene *scen
   else {
     dscene->camera_motion.free();
   }
+  return true;
 }
 
 void Camera::device_update_volume(Device * /*device*/, DeviceScene *dscene, Scene *scene)

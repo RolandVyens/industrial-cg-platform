@@ -234,6 +234,7 @@ void Film::device_update(Device *device, DeviceScene *dscene, Scene *scene)
   kfilm->pass_volume_scatter_denoised = PASS_UNUSED;
   kfilm->pass_volume_transmit_denoised = PASS_UNUSED;
   kfilm->pass_volume_majorant = PASS_UNUSED;
+  kfilm->pass_atmosphere = PASS_UNUSED;
   kfilm->pass_lightgroup = PASS_UNUSED;
   kfilm->pass_lightgroup_diffuse = PASS_UNUSED;
   kfilm->pass_lightgroup_diffuse_direct = PASS_UNUSED;
@@ -416,6 +417,9 @@ void Film::device_update(Device *device, DeviceScene *dscene, Scene *scene)
         break;
       case PASS_VOLUME_MAJORANT_SAMPLE_COUNT:
         kfilm->pass_volume_majorant_sample_count = kfilm->pass_stride;
+        break;
+      case PASS_ATMOSPHERE:
+        kfilm->pass_atmosphere = kfilm->pass_stride;
         break;
 
       case PASS_BAKE_PRIMITIVE:
@@ -663,9 +667,6 @@ void Film::update_passes(Scene *scene)
     }
     if (denoiser_passes & DENOISER_PASS_DEPTH) {
       add_auto_pass(scene, PASS_DENOISING_DEPTH);
-    }
-    if (denoiser_passes & DENOISER_PASS_MOTION) {
-      add_auto_pass(scene, PASS_MOTION);
     }
     if (denoiser_passes & DENOISER_PASS_BACKWARD_MOTION) {
       add_auto_pass(scene, PASS_DENOISING_BACKWARD_MOTION);

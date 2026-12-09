@@ -274,13 +274,16 @@ enum PathRayFlag : uint32_t {
   /* Volume scattering probability guiding. This flag is added to path where the primary ray passed
    * through the volume without scattering. */
   PATH_RAY_VOLUME_PRIMARY_TRANSMIT = (1U << 24U),
-
   /* The current shadow ray is a light linking (forward) and not next-event shadow ray. */
   PATH_RAY_SHADOW_FOR_LIGHT_LINKING = (1U << 25U),
 
   /* Primary camera path is traversing geometry only to capture a complete Deep volume optical
    * profile. The regular Beauty path is restarted from the original camera ray afterwards. */
   PATH_RAY_DEEP_VOLUME_OPTICAL = (1U << 26U),
+
+
+  /* Shadow path carries an evaluated Atmosphere product into its dedicated accumulator. */
+  PATH_RAY_ATMOSPHERE = (1U << 29U),
 };
 
 // 8bit enum, just in case we need to move more variables in it
@@ -373,6 +376,7 @@ enum PassType {
   PASS_VOLUME_INDIRECT,
   PASS_VOLUME_SCATTER,
   PASS_VOLUME_TRANSMIT,
+  PASS_ATMOSPHERE,
   PASS_CATEGORY_LIGHT_END = 31,
 
   /* Data passes */
@@ -1323,6 +1327,7 @@ enum KernelBVHLayout {
 enum KernelIntegratorLightFlag {
   KERNEL_INTEGRATOR_LIGHT_MIS = (1 << 0),
   KERNEL_INTEGRATOR_SHADOW_COLOR = (1 << 1),
+  KERNEL_INTEGRATOR_LIGHT_MOTION = (1 << 2),
 };
 
 /* Specialized struct that can become constants in dynamic compilation. */
@@ -1494,6 +1499,11 @@ struct KernelSpotLight {
   float cos_half_larger_spread;
   /* Distance from the apex of the smallest enclosing cone of the light spread to light center. */
   float ray_segment_dp;
+  /* World-space spread bound for camera Atmosphere sampling of disk spots. Zero disables it. */
+  float atmosphere_disk_cone_cos;
+  int atmosphere_has_shear;
+  /* Area-independent importance, including the shader emission estimate. */
+  float tree_energy;
 };
 
 /* PointLight is SpotLight with only radius and invarea being used. */
@@ -1507,8 +1517,11 @@ struct KernelAreaLight {
   float invarea;
   float tan_half_spread;
   float normalize_spread;
-  float pad[2];
+  float tree_energy;
+  float pad;
 };
+
+static_assert(sizeof(KernelSpotLight) <= sizeof(KernelAreaLight));
 
 struct KernelSunLight {
   float angle;
@@ -1517,6 +1530,18 @@ struct KernelSunLight {
   float pdf;
   float eval_fac;
   float pad[3];
+};
+
+enum LightMotionFlags {
+  LIGHT_MOTION_KEYS_MASK = 255,
+  LIGHT_MOTION_NORMALIZE = (1 << 8),
+  LIGHT_MOTION_USE_MIS = (1 << 9),
+  LIGHT_MOTION_SPHERE = (1 << 10),
+  LIGHT_MOTION_TRANSFORM = (1 << 11),
+  LIGHT_MOTION_SHAPE = (1 << 12),
+  LIGHT_MOTION_SUN = (1 << 13),
+  LIGHT_MOTION_ELLIPSE = (1 << 14),
+  LIGHT_MOTION_PIVOT = (1 << 15),
 };
 
 struct KernelLight {
@@ -1528,7 +1553,8 @@ struct KernelLight {
   float strength[3];
   float shadow_color[3];
   int use_caustics;
-  int pad[2];
+  int motion_offset;
+  int motion_descriptor;
   union {
     KernelSpotLight spot;
     KernelAreaLight area;
@@ -1536,6 +1562,22 @@ struct KernelLight {
   };
 };
 static_assert_align(KernelLight, 16);
+static_assert(sizeof(KernelLight) == 128);
+
+/* Preorder Atmosphere light-bound nodes in the shared float lookup buffer.
+ * Index fields are exact integers and traversal preserves the native lamp order. */
+enum AtmosphereLightBoundField {
+  ATMOSPHERE_BOUND_END,
+  ATMOSPHERE_BOUND_FIRST_LAMP,
+  ATMOSPHERE_BOUND_LAMP_COUNT,
+  ATMOSPHERE_BOUND_AXIS,
+  ATMOSPHERE_BOUND_ORIGIN,
+  ATMOSPHERE_BOUND_SLOPE_LO,
+  ATMOSPHERE_BOUND_SLOPE_HI = ATMOSPHERE_BOUND_SLOPE_LO + 2,
+  ATMOSPHERE_BOUND_EXTENT_LO = ATMOSPHERE_BOUND_SLOPE_HI + 2,
+  ATMOSPHERE_BOUND_EXTENT_HI = ATMOSPHERE_BOUND_EXTENT_LO + 2,
+  ATMOSPHERE_BOUND_STRIDE = 16,
+};
 
 struct KernelLightDistribution {
   float totarea;
@@ -1562,6 +1604,10 @@ enum LightTreeNodeType : uint8_t {
   LIGHT_TREE_INNER = (1 << 1),
   LIGHT_TREE_LEAF = (1 << 2),
   LIGHT_TREE_DISTANT = (1 << 3),
+};
+
+enum LightTreeNodeFlags : uint8_t {
+  LIGHT_TREE_HAS_MOTION = (1 << 0),
 };
 
 struct KernelLightTreeNode {
@@ -1600,9 +1646,11 @@ struct KernelLightTreeNode {
   uint8_t bit_skip;
 
   /* Padding. */
-  uint8_t pad[11];
+  uint8_t flags;
+  uint8_t pad[10];
 };
 static_assert_align(KernelLightTreeNode, 16);
+static_assert(sizeof(KernelLightTreeNode) == 80);
 
 struct KernelOctreeRoot {
   packed_float3 scale;

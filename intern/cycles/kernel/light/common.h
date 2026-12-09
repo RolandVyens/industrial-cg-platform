@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "kernel/light/motion.h"
 #include "kernel/types.h"
 
 #include "kernel/sample/mapping.h"

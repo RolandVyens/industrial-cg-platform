@@ -229,6 +229,7 @@ enum_view3d_shading_render_pass = (
 
     ('VOLUME_DIRECT', "Volume Direct", "Show the Volume Direct render pass"),
     ('VOLUME_INDIRECT', "Volume Indirect", "Show the Volume Indirect render pass"),
+    ('ATMOSPHERE', "Atmosphere", "Show the Atmosphere render pass"),
 
     ('', "Data", ""),
 
@@ -1725,6 +1726,12 @@ class CyclesRenderLayerSettings(bpy.types.PropertyGroup):
     use_pass_volume_transmit: BoolProperty(
         name="Volume Transmit",
         description="Contribution of paths that transmitted through the volume at the primary ray",
+        default=False,
+        update=update_render_passes,
+    )
+    use_pass_atmosphere: BoolProperty(
+        name="Atmosphere",
+        description="Deliver the camera-visible atmosphere contribution and opacity matte",
         default=False,
         update=update_render_passes,
     )

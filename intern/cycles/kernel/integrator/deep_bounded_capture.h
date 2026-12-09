@@ -186,6 +186,16 @@ static __device__ __noinline__ uint32_t deep_bounded_make_raw_room(const DeepBou
     record.alpha = q;
     prefix = deep_bounded_unit(prefix + q);
   }
+  if constexpr (deep_bounded_physical) {
+    /* Keep one same-camera fallback alive until all of its shadow producers complete.
+     * Ordinary exact-depth fog records are still preferred by the late writer. */
+    for (uint32_t i = 0; i < DEEP_BOUNDED_K; ++i) {
+      if (deep_bounded_atmosphere_source(candidates[i])) {
+        candidates[i].normal = DEEP_BOUNDED_ATMOSPHERE_RAW_ANCHOR;
+        break;
+      }
+    }
+  }
   return deep_bounded_reduce(candidates, DEEP_BOUNDED_K, b.raw, root, b.packet.root_capacity,
                             DEEP_BOUNDED_K - 1, b.merge, false, b.packet.status_ptr);
 }
@@ -194,7 +204,8 @@ ccl_device_forceinline bool deep_bounded_append(KernelGlobals kg,
                                                 ConstIntegratorState state,
                                                 const DeepBoundedSourceKind kind,
                                                 DeepCaptureRecord record,
-                                                const float anchor)
+                                                const float anchor,
+                                                const bool bind_source = true)
 {
   const auto &binding = deep_bounded_binding(kg);
   if (!(record.z > 0.0f && record.z_back >= record.z && isfinite(record.z_back) &&
@@ -238,14 +249,16 @@ ccl_device_forceinline bool deep_bounded_append(KernelGlobals kg,
                                                             record.z_back,
                                                             (header & DEEP_BOUNDED_ORDERED_ENDS) !=
                                                                 0);
-  if (record.object & DEEP_BOUNDED_ELIGIBLE) {
+  if (bind_source && (record.object & DEEP_BOUNDED_ELIGIBLE)) {
     float *pending = deep_bounded_ptr<float>(binding.no_anchor) + uint64_t(root) * 3;
     for (int c = 0; c < 3; ++c) {
       record.rgb[c] = pending[c];
       pending[c] = 0.0f;
     }
   }
-  INTEGRATOR_STATE_WRITE(deep_bounded_write_state(state), path, deep_bounded_anchor_z) = anchor;
+  if (bind_source) {
+    INTEGRATOR_STATE_WRITE(deep_bounded_write_state(state), path, deep_bounded_anchor_z) = anchor;
+  }
 #  else
   (void)anchor;
 #  endif
@@ -256,10 +269,77 @@ ccl_device_forceinline bool deep_bounded_append(KernelGlobals kg,
 #  else
   header = (header & ~DEEP_BOUNDED_COUNT_MASK) | (count + 1);
 #  endif
-  INTEGRATOR_STATE_WRITE(deep_bounded_write_state(state),
-                         path,
-                         deep_bounded_slot_kind) = deep_bounded_source(root, kind);
+  if (bind_source) {
+    INTEGRATOR_STATE_WRITE(deep_bounded_write_state(state), path, deep_bounded_slot_kind) =
+        deep_bounded_source(root, kind);
+  }
   return true;
+}
+
+/* The native interval has already collected its emission by the time the
+ * transmitted ray reaches the Atmosphere endpoint. Split that same modeled
+ * optical interval instead of publishing an overlapping second interval. */
+ccl_device_noinline bool deep_bounded_take_atmosphere_overlap(
+    KernelGlobals kg,
+    ConstIntegratorState state,
+    const float z,
+    const float z_back,
+    ccl_private DeepCaptureRecord &native,
+    ccl_private float &transmission)
+{
+  const auto &binding = deep_bounded_binding(kg);
+  const uint32_t root = deep_bounded_slot(INTEGRATOR_STATE(state, path, deep_bounded_slot_kind));
+  const uint64_t stride = binding.packet.root_capacity;
+  uint32_t &header = deep_bounded_ptr<uint32_t>(binding.headers)[root];
+  const uint32_t count = header & DEEP_BOUNDED_COUNT_MASK;
+  for (uint32_t j = count; j > 0; --j) {
+    const uint64_t slot = root + uint64_t(j - 1) * stride;
+    const auto record = deep_bounded_load<deep_bounded_physical>(binding.raw, slot);
+    if (record.object != (DEEP_BOUNDED_NONSURFACE | DEEP_BOUNDED_ELIGIBLE) ||
+        record.shader != 0 || !(record.z_back > record.z))
+    {
+      continue;
+    }
+    const float front_slop = nextafterf(fmaxf(record.z, z), FLT_MAX) - fmaxf(record.z, z);
+    const float back_slop = nextafterf(fmaxf(record.z_back, z_back), FLT_MAX) -
+                            fmaxf(record.z_back, z_back);
+    if (fabsf(record.z - z) > 2.0f * front_slop ||
+        fabsf(record.z_back - z_back) > 2.0f * back_slop)
+    {
+      continue;
+    }
+
+    transmission = 1.0f - record.alpha;
+    if (binding.has_holdout && transmission > 0.0f) {
+      float *mq = deep_bounded_ptr<float>(binding.holdout_mq) + uint64_t(root) * 2;
+      const float incoming = fmaxf(mq[0], (mq[0] + mq[1]) / transmission - mq[1]);
+      if (incoming > 0.0f) {
+        transmission = deep_bounded_unit(mq[0] / incoming);
+        mq[0] = incoming;
+      }
+    }
+    native = record;
+    for (uint32_t n = j; n < count; ++n) {
+      deep_bounded_store(binding.raw,
+                         root + uint64_t(n - 1) * stride,
+                         deep_bounded_load<deep_bounded_physical>(
+                             binding.raw, root + uint64_t(n) * stride));
+    }
+    header = (header & ~DEEP_BOUNDED_COUNT_MASK) | (count - 1);
+    return true;
+  }
+  return false;
+}
+
+ccl_device_forceinline bool deep_bounded_atmosphere_active(KernelGlobals kg)
+{
+  const float4 color = kernel_data.atmosphere_volume.attenuation_color;
+  return kernel_data.atmosphere_volume.enabled &&
+         kernel_data.atmosphere_volume.camera_visibility > 0.0f &&
+         (kernel_data.atmosphere_volume.density > 0.0f ||
+          kernel_data.atmosphere_volume.density_program_shader != SHADER_NONE ||
+          (kernel_data.atmosphere_volume.attenuation > 0.0f &&
+           (color.x < 1.0f || color.y < 1.0f || color.z < 1.0f)));
 }
 
 ccl_device_forceinline float deep_bounded_surface_alpha(KernelGlobals kg,
@@ -281,6 +361,24 @@ ccl_device_forceinline float deep_bounded_surface_alpha(KernelGlobals kg,
   return a;
 }
 
+ccl_device_forceinline float deep_bounded_ray_depth(KernelGlobals kg,
+                                                      const float3 origin,
+                                                      const float3 direction,
+                                                      const float t)
+{
+  /* Volume and surface capture are compiled with different contraction flags.
+   * Evaluate the same ray endpoint with explicit rounding in both kernels. */
+  const float3 point = make_float3(fmaf(direction.x, t, origin.x),
+                                   fmaf(direction.y, t, origin.y),
+                                   fmaf(direction.z, t, origin.z));
+  if (kernel_data.cam.type == CAMERA_PERSPECTIVE || kernel_data.cam.type == CAMERA_ORTHOGRAPHIC) {
+    const float4 z = kernel_data.cam.worldtocamera.z;
+    return fmaf(z.x, point.x, fmaf(z.y, point.y, fmaf(z.z, point.z, z.w)));
+  }
+  const float3 offset = point - camera_position(kg);
+  return sqrtf(fmaf(offset.x, offset.x, fmaf(offset.y, offset.y, offset.z * offset.z)));
+}
+
 ccl_device_forceinline void deep_bounded_surface(KernelGlobals kg,
                                                  ConstIntegratorState state,
                                                  const ccl_private ShaderData *sd,
@@ -293,10 +391,21 @@ ccl_device_forceinline void deep_bounded_surface(KernelGlobals kg,
   const float tx = deep_bounded_unit(t_rgb.x);
   const float ty = deep_bounded_unit(t_rgb.y);
   const float tz = deep_bounded_unit(t_rgb.z);
-  const float t = (tx + ty + tz) * (1.0f / 3.0f);
-  const float h = fminf(1.0f - t, (fminf(deep_bounded_unit(h_rgb.x), 1.0f - tx) +
-                                 fminf(deep_bounded_unit(h_rgb.y), 1.0f - ty) +
-                                 fminf(deep_bounded_unit(h_rgb.z), 1.0f - tz)) * (1.0f / 3.0f));
+  const float3 surface_t = make_float3(tx, ty, tz);
+  const float3 surface_h = make_float3(fminf(deep_bounded_unit(h_rgb.x), 1.0f - tx),
+                                      fminf(deep_bounded_unit(h_rgb.y), 1.0f - ty),
+                                      fminf(deep_bounded_unit(h_rgb.z), 1.0f - tz));
+  float t = (tx + ty + tz) * (1.0f / 3.0f);
+  float h = fminf(1.0f - t, average(surface_h));
+  if (deep_bounded_atmosphere_active(kg)) {
+    const float3 incoming = max(spectrum_to_rgb(INTEGRATOR_STATE(state, path, throughput)),
+                                zero_float3());
+    const float sum = reduce_add(incoming);
+    if (sum > 0.0f && isfinite(sum)) {
+      t = deep_bounded_unit(reduce_add(incoming * surface_t) / sum);
+      h = fminf(1.0f - t, reduce_add(incoming * surface_h) / sum);
+    }
+  }
   const float a = deep_bounded_surface_alpha(kg, state, t, h);
   /* Full holdout terminates this source. Do not retain a false Surface source
    * if scalar transparency/holdout subtraction leaves a rounding residual. */
@@ -314,7 +423,7 @@ ccl_device_forceinline void deep_bounded_surface(KernelGlobals kg,
   integrator_state_read_isect(state, &isect);
   Ray ray;
   integrator_state_read_ray(state, &ray);
-  record.z = record.z_back = camera_z_depth(kg, ray.P + ray.D * isect.t);
+  record.z = record.z_back = deep_bounded_ray_depth(kg, ray.P, ray.D, isect.t);
   record.alpha = a;
   record.object = uint32_t(sd->object) | DEEP_BOUNDED_ELIGIBLE;
   record.shader = uint32_t(sd->shader);
@@ -354,7 +463,7 @@ ccl_device_forceinline void deep_bounded_background(KernelGlobals kg,
     return;
   }
   DeepCaptureRecord record = {};
-  record.z = record.z_back = camera_z_depth(kg, ray.P + ray.D * t);
+  record.z = record.z_back = deep_bounded_ray_depth(kg, ray.P, ray.D, t);
   record.alpha = colour_only ? 0.0f : deep_bounded_surface_alpha(kg, state, 0.0f, 0.0f);
   record.object = DEEP_BOUNDED_NONSURFACE | DEEP_BOUNDED_ELIGIBLE;
   record.shader = 1;
@@ -414,8 +523,8 @@ ccl_device_forceinline bool deep_bounded_commit_volume(KernelGlobals kg,
   const bool coverage_event = scattered || terminated || bridge.reason == BOUNDED_VOLUME_ZERO_EVENT;
   const float begin = coverage_event ? end : ray->tmin;
   DeepCaptureRecord record = {};
-  record.z = camera_z_depth(kg, ray->P + ray->D * begin);
-  record.z_back = camera_z_depth(kg, ray->P + ray->D * end);
+  record.z = deep_bounded_ray_depth(kg, ray->P, ray->D, begin);
+  record.z_back = deep_bounded_ray_depth(kg, ray->P, ray->D, end);
   record.alpha = deep_bounded_surface_alpha(kg, state, deep_bounded_unit(t), 0.0f);
   record.object = DEEP_BOUNDED_NONSURFACE | DEEP_BOUNDED_ELIGIBLE;
   return deep_bounded_append(kg, state, DeepBoundedSourceKind::VOLUME, record, record.z_back);
@@ -489,6 +598,55 @@ ccl_device_forceinline void deep_bounded_write_rgb(KernelGlobals kg,
     atomicAdd(pending + 1, rgb.y);
     atomicAdd(pending + 2, rgb.z);
   }
+}
+
+ccl_device_noinline void deep_bounded_write_atmosphere_rgb(
+    KernelGlobals kg, const uint32_t source, const float anchor, const Spectrum contribution)
+{
+  if (!(anchor > 0.0f) || is_zero(contribution) ||
+      deep_bounded_kind(source) == DeepBoundedSourceKind::EXCLUDED)
+  {
+    return;
+  }
+  const auto &b = deep_bounded_binding(kg);
+  const uint32_t root = deep_bounded_slot(source);
+  const float3 rgb = spectrum_to_rgb(contribution);
+  if (root >= b.packet.root_capacity || !isfinite(rgb.x) || !isfinite(rgb.y) || !isfinite(rgb.z)) {
+    deep_bounded_error(b.packet.status_ptr, DEEP_BOUNDED_NUMERIC);
+    return;
+  }
+
+  const uint32_t count = deep_bounded_ptr<const uint32_t>(b.headers)[root] & DEEP_BOUNDED_COUNT_MASK;
+  uint64_t fallback = UINT64_MAX;
+  uint64_t target = UINT64_MAX;
+  for (uint32_t i = 0; i < count; ++i) {
+    const uint64_t index = root + uint64_t(i) * b.packet.root_capacity;
+    if (deep_bounded_atmosphere_source(deep_bounded_load_object(b.raw, index),
+                                      deep_bounded_load_shader(b.raw, index)))
+    {
+      const float z = deep_bounded_ptr<const float>(b.raw.z)[index];
+      if (z == anchor) {
+        target = index;
+        break;
+      }
+      if (deep_bounded_ptr<const uint32_t>(b.raw.normal)[index] ==
+          DEEP_BOUNDED_ATMOSPHERE_RAW_ANCHOR)
+      {
+        fallback = index;
+      }
+    }
+  }
+  if (target == UINT64_MAX) {
+    target = fallback;
+  }
+  if (target == UINT64_MAX) {
+    deep_bounded_error(b.packet.status_ptr, DEEP_BOUNDED_NO_SOURCE);
+    return;
+  }
+  auto &record = deep_bounded_ptr<DeepBoundedRGBA>(b.raw.rgba)[target];
+  atomicAdd(&record.r, rgb.x);
+  atomicAdd(&record.g, rgb.y);
+  atomicAdd(&record.b, rgb.z);
 }
 #  endif
 

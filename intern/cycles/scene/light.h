@@ -11,10 +11,13 @@
 #include "scene/geometry.h"
 
 #include "util/ies.h"
+#include "util/map.h"
 #include "util/thread.h"
 #include "util/types.h"
 #include "util/unique_ptr.h"
+
 #include "util/vector.h"
+#include <bitset>
 
 CCL_NAMESPACE_BEGIN
 
@@ -24,6 +27,20 @@ class Object;
 class Progress;
 class Scene;
 class Shader;
+
+/* Host-only occurrence state. Kept only on analytic-light objects. */
+struct LightMotionInfo {
+  uint steps = 0;
+  /* A captured zero matrix is valid; it must not alias the missing-key sentinel. */
+  std::bitset<TRANSFORM_MAX_MOTION_STEPS> motion_sampled;
+  bool prepared = false;
+  bool enabled = false;
+  bool can_bsdf_hit = false;
+  bool dynamic = false;
+  int offset = -1;
+  int descriptor = 0;
+  float3 sun_direction = make_float3(0, 0, -1);
+};
 
 class Light : public Geometry {
  public:
@@ -50,9 +67,14 @@ class Light : public Geometry {
 
   /* Check whether the light has contribution the scene. */
   bool has_contribution(const Scene *scene, const Object *object);
+  bool has_emission(const Scene *scene) const;
+
+  /* Raw evaluated radius or area dimensions on each requested native time grid. */
+  map<uint, vector<float2>> motion_shapes;
 
   /* Shader */
   Shader *get_shader() const;
+  float light_tree_base_energy() const;
 
   virtual float area(const Transform &tfm) const = 0;
 
@@ -185,6 +207,7 @@ class BackgroundLight : public Light {
 };
 
 bool light_uses_shadow_color(const Light *light);
+bool light_is_enabled(const Object *object);
 
 class LightManager {
  public:
@@ -215,7 +238,10 @@ class LightManager {
   void remove_ies(const int slot);
 
   void device_update(Device *device, DeviceScene *dscene, Scene *scene, Progress &progress);
-  void device_free(Device *device, DeviceScene *dscene, const bool free_background = true);
+  void device_free(Device *device,
+                   DeviceScene *dscene,
+                   Scene *scene,
+                   const bool free_background = true);
 
   void tag_update(Scene *scene, const uint32_t flag);
 
@@ -230,6 +256,7 @@ class LightManager {
    * and scene doesn't need MIS.
    */
   void test_enabled_lights(Scene *scene);
+  bool prepare_motion(Scene *scene, Progress &progress, vector<float> &data);
   /* Count lights in the scene. */
   void count_lights(KernelIntegrator *kintegrator, const Scene *scene);
 
@@ -258,6 +285,8 @@ class LightManager {
   int last_background_resolution;
 
   uint32_t update_flags;
+  size_t atmosphere_bounds_offset;
+  bool atmosphere_bounds_enabled = false;
 };
 
 CCL_NAMESPACE_END

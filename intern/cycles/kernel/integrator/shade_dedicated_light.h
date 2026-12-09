@@ -26,8 +26,8 @@ shadow_linking_light_eval_from_intersection(KernelGlobals kg,
   const LightType type = LightType(klight->type);
 
   return (type == LIGHT_SUN) ?
-             sun_light_eval_from_intersection(klight, ray.D) :
-             light_eval_from_intersection(kg, &isect, ray.P, ray.D, N, path_flag);
+             sun_light_eval_from_intersection(kg, klight, ray.D, ray.time) :
+             light_eval_from_intersection(kg, &isect, ray.P, ray.D, N, path_flag, ray.time);
 }
 
 ccl_device_inline float shadow_linking_light_sample_mis_weight(
@@ -186,6 +186,10 @@ ccl_device void shadow_linking_shade(KernelGlobals kg, IntegratorState state)
   /* Branch off shadow kernel. */
   IntegratorShadowState shadow_state = integrate_direct_light_shadow_init_common(
       kg, state, &ray, light_eval, light_group, 0, is_constant_light_shader);
+
+  if (!is_constant_light_shader) {
+    integrator_state_write_shadow_light_isect(shadow_state, &isect);
+  }
 
   /* The light is accumulated from the shade_surface kernel, which will make the clamping decision
    * based on the actual value of the bounce. For the dedicated shadow ray we want to follow the

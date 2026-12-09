@@ -6,12 +6,123 @@
 
 #include "DNA_light_types.h"
 
+#include "DEG_depsgraph_query.hh"
 #include "DNA_world_types.h"
 #include "blender/sync.h"
 #include "blender/util.h"
 #include "scene/object.h"
 
 CCL_NAMESPACE_BEGIN
+
+static float2 light_motion_dimensions(const blender::Light &light, const bool equal_axes)
+{
+  if (light.type == blender::LA_AREA) {
+    return make_float2(light.area_size, equal_axes ? light.area_size : light.area_sizey);
+  }
+  return make_float2(light.radius, 0.0f);
+}
+
+void BlenderSync::sync_light_motion_init(BObjectInfo &b_ob_info, Object *object)
+{
+  if (!object->get_geometry()->is_light())
+    return;
+  Light *light = static_cast<Light *>(object->get_geometry());
+  if (light->is_background_light())
+    return;
+  if (!object->light_motion)
+    object->light_motion = make_unique<LightMotionInfo>();
+  LightMotionInfo &info = *object->light_motion;
+  const uint steps = scene->need_motion() == Scene::MOTION_BLUR && !light->is_portal_light() ?
+                         uint(object->get_motion().size()) :
+                         0;
+  if (info.steps != steps)
+    scene->light_manager->tag_update(scene, LightManager::LIGHT_MODIFIED);
+  info.steps = steps;
+  info.motion_sampled.reset();
+  if (steps > 1)
+    info.motion_sampled.set(steps / 2);
+  if (steps < 2 || light->is_sun_light())
+    return;
+
+  const pair<Light *, uint> key{light, steps};
+  if (light_motion_capture.find(key) != light_motion_capture.end())
+    return;
+  const blender::Light &b_light = *blender::id_cast<blender::Light *>(b_ob_info.object_data);
+  LightMotionCapture &capture = light_motion_capture[key];
+  /* Original Main IDs survive frame_set; evaluated IDs must never be cached here. */
+  capture.original_id = blender::DEG_get_original_id(b_ob_info.object_data);
+  capture.equal_axes = b_light.area_shape == blender::LA_AREA_SQUARE ||
+                       b_light.area_shape == blender::LA_AREA_DISK;
+  capture.keys.resize(steps);
+  capture.captured.resize(steps, false);
+  capture.keys[steps / 2] = light_motion_dimensions(b_light, capture.equal_axes);
+  capture.captured[steps / 2] = true;
+  const float2 center = capture.keys[steps / 2];
+  if (PointLight *point = dynamic_cast<PointLight *>(light))
+    point->set_radius(center.x);
+  if (AreaLight *area = dynamic_cast<AreaLight *>(light)) {
+    area->set_sizeu(center.x);
+    area->set_sizev(center.y);
+  }
+  light->tag_update(scene);
+}
+
+void BlenderSync::sync_light_motion(blender::Depsgraph &b_depsgraph, const float relative_time)
+{
+  if (scene->need_motion() != Scene::MOTION_BLUR)
+    return;
+  for (auto &[key, capture] : light_motion_capture) {
+    const uint steps = key.second;
+    const int index = int((relative_time + 1.0f) * 0.5f * (steps - 1));
+    if (index < 0 || index >= int(steps) ||
+        2.0f * float(index) / float(steps - 1) - 1.0f != relative_time || capture.captured[index])
+      continue;
+    blender::ID *evaluated = blender::DEG_get_evaluated_id(&b_depsgraph, capture.original_id);
+    if (!evaluated) {
+      progress.set_error("Missing evaluated light data during motion synchronization");
+      return;
+    }
+    const blender::Light &b_light = *blender::id_cast<blender::Light *>(evaluated);
+    capture.keys[index] = light_motion_dimensions(b_light, capture.equal_axes);
+    capture.captured[index] = true;
+  }
+}
+
+void BlenderSync::finish_light_motion()
+{
+  if (progress.get_cancel()) {
+    light_motion_capture.clear();
+    return;
+  }
+  for (const auto &[key, capture] : light_motion_capture) {
+    if (std::find(capture.captured.begin(), capture.captured.end(), false) !=
+        capture.captured.end())
+    {
+      progress.set_error("Incomplete light motion samples");
+      return;
+    }
+  }
+  /* Group once; avoid an all-lights by all-groups scan. */
+  map<Light *, map<uint, vector<float2>>> grouped;
+  for (auto &[key, capture] : light_motion_capture) {
+    grouped[key.first].emplace(key.second, std::move(capture.keys));
+  }
+  /* Publish complete grids together, including clearing stale Steps/disabled groups. */
+  for (Geometry *geometry : scene->geometry) {
+    if (!geometry->is_light())
+      continue;
+    Light *light = static_cast<Light *>(geometry);
+    map<uint, vector<float2>> shapes;
+    const auto found = grouped.find(light);
+    if (found != grouped.end())
+      shapes = std::move(found->second);
+    if (shapes != light->motion_shapes) {
+      light->motion_shapes = std::move(shapes);
+      scene->light_manager->tag_update(scene, LightManager::LIGHT_MODIFIED);
+    }
+  }
+  light_motion_capture.clear();
+}
 
 void BlenderSync::sync_light(BObjectInfo &b_ob_info, Light *light)
 {

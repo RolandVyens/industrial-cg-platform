@@ -163,8 +163,6 @@ class PathTraceWorkGPU : public PathTraceWork {
 
   /* Kernel properties. */
   bool kernel_uses_sorting(DeviceKernel kernel);
-  bool kernel_creates_shadow_paths(DeviceKernel kernel);
-  bool kernel_creates_ao_paths(DeviceKernel kernel);
   static bool kernel_is_shadow_path(DeviceKernel kernel);
   int kernel_max_active_main_path_index(DeviceKernel kernel);
 
@@ -180,7 +178,9 @@ class PathTraceWorkGPU : public PathTraceWork {
   vector<unique_ptr<device_memory>> integrator_state_soa_;
   uint integrator_state_soa_kernel_features_;
   bool integrator_state_soa_use_shadow_color_ = false;
+  bool integrator_state_soa_use_atmosphere_camera_mix_ = false;
   int integrator_state_soa_volume_stack_size_ = 0;
+  device_only_memory<packed_float3> integrator_atmosphere_optical_depth_;
   /* Keep track of number of queued kernels. */
   device_vector<IntegratorQueueCounter> integrator_queue_counter_;
   device_vector<DeepNativeCameraRecord> deep_native_cameras_;

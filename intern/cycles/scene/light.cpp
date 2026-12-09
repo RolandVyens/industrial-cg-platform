@@ -4,10 +4,13 @@
 
 #include "device/device.h"
 
+#include "kernel/light/params.h"
+#include "scene/atmosphere_light_bounds.h"
 #include "scene/background.h"
 #include "scene/film.h"
 #include "scene/integrator.h"
 #include "scene/light.h"
+
 #include "scene/light_tree.h"
 #include "scene/mesh.h"
 #include "scene/object.h"
@@ -16,6 +19,9 @@
 #include "scene/shader_graph.h"
 #include "scene/shader_nodes.h"
 #include "scene/stats.h"
+#include "scene/tables.h"
+#include <array>
+#include <climits>
 
 #include "integrator/shader_eval.h"
 
@@ -140,20 +146,13 @@ void PointLight::copy_to_kernel(KernelLight *klight,
                                 const Scene *scene,
                                 const Object *object) const
 {
-  const float invarea = normalize ? 1.0f / area(object->get_tfm()) : 1.0f;
-
-  /* Convert radiant flux to radiance or radiant intensity. */
-  const float eval_fac = invarea * M_1_PI_F;
-
   uint shader_flags = 0;
   if (use_mis && radius > 0.0f) {
     shader_flags |= SHADER_USE_MIS;
   }
 
   klight->co = transform_get_translation(&object->get_tfm());
-  klight->spot.radius = radius;
-  klight->spot.eval_fac = eval_fac;
-  klight->spot.is_sphere = is_sphere && radius != 0.0f;
+  klight->spot = light_point_parameters(radius, normalize, is_sphere);
 
   Light::copy_to_kernel(klight, scene, object, shader_flags);
 }
@@ -175,27 +174,26 @@ SpotLight::SpotLight() : PointLight(get_node_type(), Geometry::SPOT_LIGHT)
 
 void SpotLight::copy_to_kernel(KernelLight *klight, const Scene *scene, const Object *object) const
 {
-  const float cos_half_spot_angle = cosf(angle * 0.5f);
-  const float spot_smooth = 1.0f / ((1.0f - cos_half_spot_angle) * smooth);
-  const float tan_half_spot_angle = tanf(angle * 0.5f);
-
-  const float3 dir = -transform_get_column(&object->get_tfm(), 2);
-  const float len_w_sq = len_squared(dir);
-  const float len_u_sq = len_squared(transform_get_column(&object->get_tfm(), 0));
-  const float len_v_sq = len_squared(transform_get_column(&object->get_tfm(), 1));
-  const float tan_sq = sqr(tan_half_spot_angle);
-
-  klight->spot.dir = safe_normalize(dir);
-  klight->spot.cos_half_spot_angle = cos_half_spot_angle;
-  klight->spot.half_cot_half_spot_angle = 0.5f / tan_half_spot_angle;
-  klight->spot.spot_smooth = spot_smooth;
-  /* Choose the angle which spans a larger cone. */
-  klight->spot.cos_half_larger_spread = inversesqrtf(1.0f + tan_sq * fmaxf(len_u_sq, len_v_sq) /
-                                                                len_w_sq);
-  /* radius / sin(half_angle_small) */
-  klight->spot.ray_segment_dp = radius *
-                                sqrtf(1.0f + len_w_sq / (tan_sq * fminf(len_u_sq, len_v_sq)));
   PointLight::copy_to_kernel(klight, scene, object);
+  klight->spot.cos_half_spot_angle = cosf(angle * 0.5f);
+  const float tangent = tanf(angle * 0.5f);
+  klight->spot.half_cot_half_spot_angle = tangent != 0.0f ? 0.5f / tangent : 0.0f;
+  const float smoothing = (1.0f - klight->spot.cos_half_spot_angle) * smooth;
+  klight->spot.spot_smooth = smoothing > 0.0f ? 1.0f / smoothing : 0.0f;
+  light_spot_geometry(&klight->spot, &object->get_tfm());
+  const Transform &tfm = object->get_tfm();
+  const float3 axis_u = transform_get_column(&tfm, 0);
+  const float3 axis_v = transform_get_column(&tfm, 1);
+  const float3 dir = -transform_get_column(&tfm, 2);
+  klight->spot.atmosphere_disk_cone_cos =
+      (!is_sphere && radius > 0.0f) ?
+          atmosphere_spot_disk_cone_cos(axis_u, axis_v, dir, klight->spot.cos_half_spot_angle) :
+          0.0f;
+  const float3 u = safe_normalize(axis_u), v = safe_normalize(axis_v);
+  const float3 w = klight->spot.dir;
+  klight->spot.atmosphere_has_shear = radius > 0.0f &&
+                                      (fabsf(dot(u, v)) > 1e-5f || fabsf(dot(u, w)) > 1e-5f ||
+                                       fabsf(dot(v, w)) > 1e-5f);
 }
 
 NODE_DEFINE(AreaLight)
@@ -228,28 +226,10 @@ float AreaLight::area(const Transform &tfm) const
 
 void AreaLight::copy_to_kernel(KernelLight *klight, const Scene *scene, const Object *object) const
 {
-  const float3 extentu = transform_get_column(&object->get_tfm(), 0) * sizeu;
-  const float3 extentv = transform_get_column(&object->get_tfm(), 1) * sizev;
-
-  float len_u;
-  float len_v;
-  const float3 axis_u = normalize_len(extentu, &len_u);
-  const float3 axis_v = normalize_len(extentv, &len_v);
-  const float area_ = area(object->get_tfm());
-  float invarea = ((normalize || is_portal) && area_ != 0.0f) ? 1.0f / area_ : 1.0f;
-
-  if (ellipse) {
-    /* Negative inverse area indicates ellipse. */
-    invarea = -invarea;
-  }
-
   klight->co = transform_get_translation(&object->get_tfm());
-  klight->area.axis_u = axis_u;
-  klight->area.len_u = len_u;
-  klight->area.axis_v = axis_v;
-  klight->area.len_v = len_v;
-  klight->area.invarea = invarea;
-  klight->area.dir = safe_normalize(-transform_get_column(&object->get_tfm(), 2));
+  klight->area = light_area_geometry(
+      &object->get_tfm(), make_float2(sizeu, sizev), ellipse, normalize || is_portal);
+  const float area_ = area(object->get_tfm());
   klight->object_id = object->index;
 
   if (is_portal) {
@@ -318,6 +298,9 @@ void SunLight::copy_to_kernel(KernelLight *klight, const Scene *scene, const Obj
   klight->sun.half_inv_sin_half_angle = (half_angle == 0.0f) ? 0.0f :
                                                                0.5f / sinf(0.5f * half_angle);
 
+  if (object->light_motion &&
+      ((object->light_motion->descriptor & LIGHT_MOTION_SUN) || is_zero(make_float3(klight->co))))
+    klight->co = object->light_motion->sun_direction;
   Light::copy_to_kernel(klight, scene, object, shader_flags);
 }
 
@@ -382,31 +365,38 @@ void Light::tag_update(Scene *scene)
   }
 }
 
+bool Light::has_emission(const Scene *scene) const
+{
+  if (strength == zero_float3() || is_portal_light())
+    return false;
+  if (is_background_light())
+    return true;
+  const Shader *shader = get_shader() ? get_shader() : scene->default_light;
+  return !is_zero(shader->emission_estimate);
+}
+
 bool Light::has_contribution(const Scene *scene, const Object *object)
 {
-  if (strength == zero_float3()) {
+  if (!has_emission(scene))
     return false;
-  }
-  if (is_portal_light()) {
-    return false;
-  }
-  if (is_background_light()) {
-    /* Will be determined after finishing processing all the lights. */
-    return true;
-  }
   if (is_area_light()) {
-    const AreaLight *light = static_cast<AreaLight *>(this);
-    if ((light->get_sizeu() * light->get_sizev() == 0.0f) ||
+    const AreaLight *area = static_cast<const AreaLight *>(this);
+    if (area->get_sizeu() == 0 || area->get_sizev() == 0 ||
         is_zero(transform_get_column(&object->get_tfm(), 0)) ||
-        is_zero(transform_get_column(&object->get_tfm(), 1)))
-    {
-      /* Area light with a size of zero does not contribute to the scene. */
+        is_zero(transform_get_column(&object->get_tfm(), 1)) ||
+        is_zero(transform_get_column(&object->get_tfm(), 2)))
       return false;
-    }
   }
+  if (is_spot_light() && is_zero(transform_get_column(&object->get_tfm(), 2)))
+    return false;
+  return true;
+}
 
-  const Shader *effective_shader = (get_shader()) ? get_shader() : scene->default_light;
-  return !is_zero(effective_shader->emission_estimate);
+bool light_is_enabled(const Object *object)
+{
+  if (object->light_motion && object->light_motion->prepared)
+    return object->light_motion->enabled;
+  return static_cast<const Light *>(object->get_geometry())->get_is_enabled();
 }
 
 bool light_uses_shadow_color(const Light *light)
@@ -418,6 +408,18 @@ bool light_uses_shadow_color(const Light *light)
 Shader *Light::get_shader() const
 {
   return (used_shaders.empty()) ? nullptr : static_cast<Shader *>(used_shaders[0]);
+}
+
+float Light::light_tree_base_energy() const
+{
+  float3 energy = strength;
+  if (is_area_light())
+    energy *= M_1_PI_F;
+  else if (is_point_light() || is_spot_light())
+    energy *= 0.25f * M_1_PI_F;
+  if (const Shader *shader = get_shader())
+    energy *= shader->emission_estimate;
+  return average(fabs(energy));
 }
 
 void Light::compute_bounds()
@@ -473,6 +475,8 @@ void Light::copy_to_kernel(KernelLight *klight,
                            const uint shader_flags) const
 {
   klight->type = light_type;
+  klight->motion_offset = object->light_motion ? object->light_motion->offset : -1;
+  klight->motion_descriptor = object->light_motion ? object->light_motion->descriptor : 0;
 
   const Shader *shader = (get_shader()) ? get_shader() : scene->default_light;
   int shader_id = scene->shader_manager->get_shader_id(shader);
@@ -483,12 +487,26 @@ void Light::copy_to_kernel(KernelLight *klight,
 
   shader_id |= light_object_visibility_flags(object);
 
-  klight->shader_id = shader_id | shader_flags;
+  uint current_flags = shader_flags;
+  if (object->light_motion && object->light_motion->prepared &&
+      (is_area_light() || is_point_light() || is_spot_light()))
+  {
+    current_flags &= ~SHADER_USE_MIS;
+    if (use_mis && object->light_motion->can_bsdf_hit)
+      current_flags |= SHADER_USE_MIS;
+  }
+  klight->shader_id = shader_id | current_flags;
   klight->object_id = object->index;
   klight->max_bounces = max_bounces;
   copy_v3_v3(klight->strength, strength);
   copy_v3_v3(klight->shadow_color, shadow_color);
   klight->use_caustics = use_caustics;
+  if (object->light_motion && object->light_motion->dynamic) {
+    if (is_area_light())
+      klight->area.tree_energy = light_tree_base_energy();
+    else if (is_point_light() || is_spot_light())
+      klight->spot.tree_energy = light_tree_base_energy();
+  }
 }
 
 /* Light Manager */
@@ -499,6 +517,7 @@ LightManager::LightManager()
   need_update_background = true;
   last_background_enabled = false;
   last_background_resolution = 0;
+  atmosphere_bounds_offset = TABLE_OFFSET_INVALID;
 }
 
 bool LightManager::has_background_light(Scene *scene)
@@ -516,6 +535,171 @@ bool LightManager::has_background_light(Scene *scene)
   return false;
 }
 
+bool LightManager::prepare_motion(Scene *scene, Progress &progress, vector<float> &data)
+{
+  if (progress.get_cancel())
+    return false;
+  map<pair<const Light *, uint>, pair<int, int>> packed;
+  auto fail = [&](const char *message) {
+    progress.set_error(message);
+    return false;
+  };
+  for (Object *object : scene->objects) {
+    if (progress.get_cancel())
+      return false;
+    if (!object->get_geometry()->is_light())
+      continue;
+    Light *light = static_cast<Light *>(object->get_geometry());
+    if (light->is_background_light())
+      continue;
+    if (!object->light_motion)
+      object->light_motion = make_unique<LightMotionInfo>();
+    LightMotionInfo &info = *object->light_motion;
+    info.prepared = true;
+    info.enabled = info.can_bsdf_hit = info.dynamic = false;
+    info.offset = -1;
+    info.descriptor = (light->get_normalize() ? LIGHT_MOTION_NORMALIZE : 0) |
+                      (light->get_use_mis() ? LIGHT_MOTION_USE_MIS : 0);
+    const bool use_motion = scene->need_motion() == Scene::MOTION_BLUR && info.steps > 1 &&
+                            !light->is_portal_light();
+    const bool transform = use_motion && object->use_motion();
+    if (transform && !light->is_sun_light()) {
+      info.descriptor |= LIGHT_MOTION_TRANSFORM;
+      if (!is_zero(object->get_motion_pivot()))
+        info.descriptor |= LIGHT_MOTION_PIVOT;
+    }
+    float2 raw = zero_float2();
+    if (PointLight *point = dynamic_cast<PointLight *>(light)) {
+      raw.x = point->get_radius();
+      if (point->get_is_sphere())
+        info.descriptor |= LIGHT_MOTION_SPHERE;
+    }
+    if (AreaLight *area = dynamic_cast<AreaLight *>(light)) {
+      raw = make_float2(area->get_sizeu(), area->get_sizev());
+      if (area->get_ellipse())
+        info.descriptor |= LIGHT_MOTION_ELLIPSE;
+    }
+    const vector<float2> *sizes = nullptr;
+    if (use_motion && !light->is_sun_light()) {
+      const auto found = light->motion_shapes.find(info.steps);
+      if (found == light->motion_shapes.end() || found->second.size() != info.steps)
+        return fail("Incomplete light dimension time grid");
+      sizes = &found->second;
+    }
+    float2 maximum = raw;
+    bool shape_changes = false;
+    if (sizes) {
+      raw = (*sizes)[sizes->size() / 2];
+      maximum = zero_float2();
+      for (const float2 size : *sizes) {
+        if (!isfinite_safe(size.x) || !isfinite_safe(size.y) || size.x < 0 || size.y < 0)
+          return fail("Invalid animated light dimensions");
+        maximum.x = fmaxf(maximum.x, size.x);
+        maximum.y = fmaxf(maximum.y, size.y);
+        shape_changes |= size != (*sizes)[0];
+      }
+    }
+    if (!isfinite_safe(raw.x) || !isfinite_safe(raw.y) || raw.x < 0 || raw.y < 0)
+      return fail("Invalid light dimensions");
+    bool axes[3] = {false, false, false};
+    const auto &motion = object->get_motion();
+    const size_t transforms = transform ? motion.size() : 1;
+    if (transform && sizes && transforms != sizes->size())
+      return fail("Mismatched light motion grids");
+    for (size_t k = 0; k < transforms; ++k) {
+      const Transform &tfm = transform ? motion[k] : object->get_tfm();
+      if (!transform_isfinite_safe(const_cast<Transform *>(&tfm)))
+        return fail("Invalid light transform");
+      for (int axis = 0; axis < 3; ++axis)
+        axes[axis] |= !is_zero(transform_get_column(&tfm, axis));
+    }
+    bool possible = true;
+    if (light->is_area_light()) {
+      /* Size and Scale must overlap in at least one compatible time interval.
+       * Each nonzero linear factor can vanish only at isolated interior times. */
+      possible = false;
+      const size_t keys = sizes ? sizes->size() : transforms;
+      for (size_t k = 0; k < std::max(size_t(1), keys - 1); ++k) {
+        const size_t next = std::min(k + 1, keys - 1);
+        const float2 a = sizes ? (*sizes)[k] : raw;
+        const float2 b = sizes ? (*sizes)[next] : raw;
+        if (fmaxf(a.x, b.x) <= 0 || fmaxf(a.y, b.y) <= 0)
+          continue;
+        const Transform &first = transform ? motion[k] : object->get_tfm();
+        const Transform &last = transform ? motion[next] : object->get_tfm();
+        bool valid = true;
+        for (int axis = 0; axis < 3; ++axis) {
+          valid &= !is_zero(transform_get_column(&first, axis)) ||
+                   !is_zero(transform_get_column(&last, axis));
+        }
+        possible |= valid;
+      }
+    }
+    if (light->is_spot_light())
+      possible = axes[2];
+    info.enabled = light->has_emission(scene) && possible;
+    if (light->is_area_light()) {
+      info.can_bsdf_hit = info.enabled && static_cast<AreaLight *>(light)->get_spread() > 0;
+    }
+    else if (light->is_point_light() || light->is_spot_light()) {
+      info.can_bsdf_hit = info.enabled && maximum.x > 0;
+    }
+    if (light->is_sun_light()) {
+      const size_t count = transform ? motion.size() : 1;
+      std::array<float4, TRANSFORM_MAX_MOTION_STEPS> rotation;
+      const Transform *matrices = transform ? motion.data() : &object->get_tfm();
+      if (!transform_motion_sun(rotation.data(), matrices, count, info.sun_direction))
+        return fail("Invalid Sun orientation motion");
+      bool moving = false;
+      /* Frame normalization/products have the approved gamma32 FP32 budget.
+       * Pure column-length animation must not activate Sun motion from rounding. */
+      constexpr float rotation_rounding = 32.0f * FLT_EPSILON / (1.0f - 32.0f * FLT_EPSILON);
+      for (size_t k = 0; k < count; ++k) {
+        moving |= 2.0f * len(make_float3(rotation[k])) > rotation_rounding;
+      }
+      if (moving) {
+        if (data.size() > size_t(INT_MAX) - count * 4 - 3)
+          return fail("Light motion data too large");
+        while (data.size() % 4)
+          data.push_back(0.0f);
+        info.offset = int(data.size());
+        info.descriptor |= int(count) | LIGHT_MOTION_SUN;
+        for (size_t k = 0; k < count; ++k)
+          for (int component = 0; component < 4; ++component)
+            data.push_back(rotation[k][component]);
+      }
+      info.dynamic = moving;
+    }
+    else {
+      info.dynamic = transform || shape_changes;
+      /* Area requires authored dimensions even when its center Scale is zero. */
+      if (shape_changes || (light->is_area_light() && transform)) {
+        const pair<const Light *, uint> key{light, info.steps};
+        auto found = packed.find(key);
+        if (found == packed.end()) {
+          const int count = shape_changes ? int(sizes->size()) : 1;
+          const int width = light->is_area_light() ? 2 : 1;
+          if (data.size() > size_t(INT_MAX) - size_t(count) * width)
+            return fail("Light motion data too large");
+          const int offset = int(data.size());
+          for (int k = 0; k < count; ++k) {
+            const float2 size = shape_changes ? (*sizes)[k] : raw;
+            data.push_back(size.x);
+            if (width == 2)
+              data.push_back(size.y);
+          }
+          found = packed.emplace(key, std::make_pair(offset, count)).first;
+        }
+        info.offset = found->second.first;
+        info.descriptor |= found->second.second;
+        if (shape_changes)
+          info.descriptor |= LIGHT_MOTION_SHAPE;
+      }
+    }
+  }
+  return !progress.get_cancel();
+}
+
 void LightManager::test_enabled_lights(Scene *scene)
 {
   /* Make all lights enabled by default, and perform some preliminary checks
@@ -525,20 +709,27 @@ void LightManager::test_enabled_lights(Scene *scene)
   vector<BackgroundLight *> background_lights;
   size_t num_lights = 0;
   bool has_portal = false;
+  for (Geometry *geometry : scene->geometry) {
+    if (geometry->is_light())
+      static_cast<Light *>(geometry)->is_enabled = false;
+  }
   for (Object *object : scene->objects) {
     if (!object->get_geometry()->is_light()) {
       continue;
     }
 
     Light *light = static_cast<Light *>(object->get_geometry());
-    light->is_enabled = light->has_contribution(scene, object);
+    const bool enabled = object->light_motion && object->light_motion->prepared ?
+                             object->light_motion->enabled :
+                             light->has_contribution(scene, object);
+    light->is_enabled |= enabled;
     has_portal |= light->is_portal_light();
 
     if (light->is_background_light()) {
       background_lights.push_back(static_cast<BackgroundLight *>(light));
     }
 
-    num_lights += light->is_enabled;
+    num_lights += enabled;
   }
 
   LOG_INFO << "Total " << num_lights << " lights.";
@@ -701,8 +892,7 @@ void LightManager::device_update_distribution(Device * /*unused*/,
         continue;
       }
 
-      Light *light = static_cast<Light *>(object->get_geometry());
-      if (!light->is_enabled) {
+      if (!light_is_enabled(object)) {
         continue;
       }
 
@@ -790,6 +980,7 @@ static void light_tree_node_copy_to_device(KernelLightTreeNode &knode,
   knode.bit_trail = node.bit_trail;
   knode.bit_skip = 0;
   knode.type = static_cast<LightTreeNodeType>(node.type);
+  knode.flags = node.measure.has_motion ? LIGHT_TREE_HAS_MOTION : 0;
 
   if (node.is_leaf() || node.is_distant()) {
     knode.num_emitters = node.get_leaf().num_emitters;
@@ -1079,6 +1270,9 @@ void LightManager::device_update_tree(Device * /*unused*/,
   /* TODO: For now, we'll start with a smaller number of max lights in a node.
    * More benchmarking is needed to determine what number works best. */
   LightTree light_tree(scene, dscene, progress, 8);
+  if (progress.get_cancel() || progress.get_error()) {
+    return;
+  }
   LightTreeNode *root = light_tree.build(scene, dscene);
   if (progress.get_cancel()) {
     return;
@@ -1411,7 +1605,7 @@ void LightManager::count_lights(KernelIntegrator *kintegrator, const Scene *scen
     }
 
     const Light *light = static_cast<const Light *>(object->get_geometry());
-    if (light->is_enabled) {
+    if (light_is_enabled(object)) {
       num_lights++;
       num_distant_lights += light->is_distant_light();
       num_background_lights += light->is_background_light();
@@ -1436,6 +1630,14 @@ void LightManager::device_update_lights(DeviceScene *dscene, Scene *scene)
   /* Create KernelLight for every portal and enabled light in the scene. */
   count_lights(kintegrator, scene);
   KernelLight *klights = dscene->lights.alloc(kintegrator->num_lights + kintegrator->num_portals);
+  const int total_lights = kintegrator->num_lights;
+  const bool prepare_bounds = atmosphere_bounds_enabled && total_lights >= 32 &&
+                              total_lights < (1 << 22);
+  vector<AtmosphereLightBounds> bounds;
+  if (prepare_bounds) {
+    bounds.reserve(total_lights);
+  }
+  int bounded_lights = 0;
 
   int light_index = 0;
   int portal_index = kintegrator->num_lights;
@@ -1447,20 +1649,70 @@ void LightManager::device_update_lights(DeviceScene *dscene, Scene *scene)
 
     const Light *light = static_cast<const Light *>(object->get_geometry());
     if (light->is_portal_light()) {
+      klights[portal_index] = {};
       light->copy_to_kernel(klights + portal_index, scene, object);
       portal_index++;
     }
-    else if (light->is_enabled) {
+    else if (light_is_enabled(object)) {
+      klights[light_index] = {};
       light->copy_to_kernel(klights + light_index, scene, object);
+      if (prepare_bounds) {
+        bounds.push_back(atmosphere_light_bounds(klights[light_index], object->get_tfm()));
+        bounded_lights += bounds.back().axis != 0;
+      }
       if (light_uses_shadow_color(light)) {
         kintegrator->light_flags |= KERNEL_INTEGRATOR_SHADOW_COLOR;
+      }
+      if (object->light_motion && object->light_motion->dynamic) {
+        kintegrator->light_flags |= KERNEL_INTEGRATOR_LIGHT_MOTION;
       }
       light_index++;
     }
   }
 
+  assert(light_index == kintegrator->num_lights);
+
   LOG_INFO << "Number of lights sent to the device: " << kintegrator->num_lights;
 
+  kintegrator->atmosphere_bounds_offset = 0;
+  if (bounded_lights >= max(32, total_lights / 2)) {
+    vector<float> nodes;
+    int prunable_lights = 0;
+    atmosphere_build_light_bounds(nodes, bounds, 0, total_lights, prunable_lights);
+    bool remapped = false;
+    if (prunable_lights < max(32, total_lights / 2)) {
+      /* Keep the native lamp order when it already gives usable bounds. In a mixed light list
+       * group the same signed axes without changing native lamp IDs or their sampling seeds. */
+      vector<AtmosphereLightBounds> grouped;
+      vector<float> lamp_indices;
+      grouped.reserve(total_lights);
+      lamp_indices.reserve(total_lights);
+      for (int axis = -3; axis <= 3; axis++) {
+        for (int lamp = 0; lamp < total_lights; lamp++) {
+          if (bounds[lamp].axis == axis) {
+            grouped.push_back(bounds[lamp]);
+            lamp_indices.push_back(float(lamp));
+          }
+        }
+      }
+      nodes.clear();
+      prunable_lights = 0;
+      atmosphere_build_light_bounds(nodes, grouped, 0, total_lights, prunable_lights);
+      nodes.insert(nodes.end(), lamp_indices.begin(), lamp_indices.end());
+      remapped = true;
+    }
+    if (prunable_lights >= max(32, total_lights / 2)) {
+      atmosphere_bounds_offset = scene->lookup_tables->add_table(dscene, nodes);
+      if (atmosphere_bounds_offset <= size_t(INT_MAX) - nodes.size() - 1) {
+        const int table = int(atmosphere_bounds_offset) + 1;
+        kintegrator->atmosphere_bounds_offset = remapped ? -table : table;
+        LOG_INFO << "Atmosphere light bounds: " << prunable_lights << " prunable lights";
+      }
+      else {
+        scene->lookup_tables->remove_table(&atmosphere_bounds_offset);
+      }
+    }
+  }
   dscene->lights.copy_to_device();
 }
 
@@ -1469,7 +1721,12 @@ void LightManager::device_update(Device *device,
                                  Scene *scene,
                                  Progress &progress)
 {
-  if (!need_update()) {
+  const bool use_atmosphere_bounds = dscene->data.atmosphere_volume.enabled;
+  if (use_atmosphere_bounds != atmosphere_bounds_enabled) {
+    update_flags |= LIGHT_MODIFIED;
+    atmosphere_bounds_enabled = use_atmosphere_bounds;
+  }
+  if (!need_update() || progress.get_cancel()) {
     return;
   }
 
@@ -1479,11 +1736,22 @@ void LightManager::device_update(Device *device,
     }
   });
 
+  vector<float> motion_data;
+  if (!prepare_motion(scene, progress, motion_data))
+    return;
+
   /* Detect which lights are enabled, also determines if we need to update the background. */
   test_enabled_lights(scene);
 
-  device_free(device, dscene, need_update_background);
+  if (progress.get_cancel())
+    return;
+  device_free(device, dscene, scene, need_update_background);
 
+  if (!motion_data.empty()) {
+    float *motion = dscene->light_motion.alloc(motion_data.size());
+    std::copy(motion_data.begin(), motion_data.end(), motion);
+    dscene->light_motion.copy_to_device();
+  }
   device_update_lights(dscene, scene);
   if (progress.get_cancel()) {
     return;
@@ -1502,7 +1770,7 @@ void LightManager::device_update(Device *device,
   }
 
   device_update_tree(device, dscene, scene, progress);
-  if (progress.get_cancel()) {
+  if (progress.get_cancel() || progress.get_error()) {
     return;
   }
 
@@ -1517,8 +1785,10 @@ void LightManager::device_update(Device *device,
 
 void LightManager::device_free(Device * /*unused*/,
                                DeviceScene *dscene,
+                               Scene *scene,
                                const bool free_background)
 {
+  scene->lookup_tables->remove_table(&atmosphere_bounds_offset);
   dscene->light_tree_nodes.free();
   dscene->light_tree_emitters.free();
   dscene->light_to_tree.free();
@@ -1527,6 +1797,7 @@ void LightManager::device_free(Device * /*unused*/,
 
   dscene->light_distribution.free();
   dscene->lights.free();
+  dscene->light_motion.free();
   if (free_background) {
     dscene->light_background_marginal_cdf.free();
     dscene->light_background_conditional_cdf.free();

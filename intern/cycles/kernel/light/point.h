@@ -15,7 +15,7 @@
 
 CCL_NAMESPACE_BEGIN
 
-ccl_device_inline bool point_light_sample(const ccl_global KernelLight *klight,
+ccl_device_inline bool point_light_sample(const ccl_private LightParams *klight,
                                           const float2 rand,
                                           const float3 P,
                                           const float3 N,
@@ -27,7 +27,9 @@ ccl_device_inline bool point_light_sample(const ccl_global KernelLight *klight,
   float3 lightN = P - klight->co;
   const float d_sq = len_squared(lightN);
   const float d = sqrtf(d_sq);
-  lightN /= d;
+  if (d == 0.0f && !klight->spot.is_sphere)
+    return false;
+  lightN = d > 0.0f ? lightN / d : make_float3(0, 0, 1);
 
   ls->eval_fac = klight->spot.eval_fac;
 
@@ -91,7 +93,7 @@ ccl_device_forceinline float sphere_light_pdf(
 }
 
 ccl_device_forceinline float2 point_light_uv(KernelGlobals kg,
-                                             const ccl_global KernelLight *klight,
+                                             const ccl_private LightParams *klight,
                                              const float3 Ng)
 {
   /* Texture coordinates. */
@@ -101,7 +103,7 @@ ccl_device_forceinline float2 point_light_uv(KernelGlobals kg,
   return make_float2(uv.y, 1.0f - uv.x - uv.y);
 }
 
-ccl_device_forceinline void point_light_mnee_sample_update(const ccl_global KernelLight *klight,
+ccl_device_forceinline void point_light_mnee_sample_update(const ccl_private LightParams *klight,
                                                            ccl_private LightSample *ls,
                                                            const float3 P,
                                                            const float3 N,
@@ -131,7 +133,7 @@ ccl_device_forceinline void point_light_mnee_sample_update(const ccl_global Kern
   }
 }
 
-ccl_device_inline bool point_light_intersect(const ccl_global KernelLight *klight,
+ccl_device_inline bool point_light_intersect(const ccl_private LightParams *klight,
                                              const ccl_private Ray *ccl_restrict ray,
                                              ccl_private float *t)
 {
@@ -152,7 +154,7 @@ ccl_device_inline bool point_light_intersect(const ccl_global KernelLight *kligh
 }
 
 ccl_device_inline LightEval
-point_light_eval_from_intersection(const ccl_global KernelLight *klight,
+point_light_eval_from_intersection(const ccl_private LightParams *klight,
                                    const float3 ray_P,
                                    const float3 ray_D,
                                    const float t,
@@ -179,7 +181,7 @@ point_light_eval_from_intersection(const ccl_global KernelLight *klight,
 }
 
 template<bool in_volume_segment>
-ccl_device_forceinline bool point_light_tree_parameters(const ccl_global KernelLight *klight,
+ccl_device_forceinline bool point_light_tree_parameters(const ccl_private LightParams *klight,
                                                         const float3 centroid,
                                                         const float3 P,
                                                         ccl_private float &cos_theta_u,
@@ -211,10 +213,10 @@ ccl_device_forceinline bool point_light_tree_parameters(const ccl_global KernelL
     }
   }
   else {
-    const float hypotenus = sqrtf(sqr(radius) + sqr(min_distance));
-    cos_theta_u = min_distance / hypotenus;
+    const float hypotenuse = sqrtf(sqr(radius) + sqr(min_distance));
+    cos_theta_u = hypotenuse > 0.0f ? min_distance / hypotenuse : -1.0f;
 
-    distance.x = hypotenus;
+    distance.x = hypotenuse;
   }
 
   return true;

@@ -20,6 +20,7 @@ set(INC_SYS
 set(SRC
   nodes/node_shader_add_shader.cc
   nodes/node_shader_ambient_occlusion.cc
+  nodes/node_shader_atmosphere_volume.cc
   nodes/node_shader_attribute.cc
   nodes/node_shader_background.cc
   nodes/node_shader_bevel.cc
