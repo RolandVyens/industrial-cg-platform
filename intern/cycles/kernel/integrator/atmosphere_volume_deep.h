@@ -49,6 +49,9 @@ ccl_device_inline bool atmosphere_deep_append_interval(KernelGlobals kg,
   if (native) {
     record.shader = native->shader;
 #  if __DEEP_BOUNDED_POLICY__ == 3
+    /* Preserve the native medium boundary after mature chains clear eligibility.
+     * Pure fog and native-plus-fog must not become one ordinary interval. */
+    record.shader = DEEP_BOUNDED_ATMOSPHERE_NATIVE_SHADER;
     for (int c = 0; c < 3; ++c) {
       record.rgb[c] = native_fraction * native->rgb[c];
     }
