@@ -19,6 +19,30 @@
 
 CCL_NAMESPACE_BEGIN
 
+ccl_device_inline bool integrator_megakernel_shadow_step(
+    KernelGlobals kg,
+    IntegratorShadowState state,
+    ccl_global float *ccl_restrict render_buffer)
+{
+  switch (INTEGRATOR_STATE(state, shadow_path, queued_kernel)) {
+    case DEVICE_KERNEL_INTEGRATOR_INTERSECT_SHADOW:
+      integrator_intersect_shadow(kg, state);
+      return true;
+    case DEVICE_KERNEL_INTEGRATOR_SHADE_SHADOW:
+      integrator_shade_shadow(kg, state, render_buffer);
+      return true;
+    case DEVICE_KERNEL_INTEGRATOR_SHADE_LIGHT_NEE:
+      integrator_shade_light_nee(kg, state, render_buffer);
+      return true;
+    case 0:
+    case DEVICE_KERNEL_INTEGRATOR_SHADOW_PATH_MNEE_PENDING:
+      return false;
+    default:
+      kernel_assert(0);
+      return false;
+  }
+}
+
 ccl_device void integrator_megakernel(KernelGlobals kg,
                                       IntegratorState state,
                                       ccl_global float *ccl_restrict render_buffer)
@@ -27,27 +51,11 @@ ccl_device void integrator_megakernel(KernelGlobals kg,
    * have to check what that kernel is and execute it. */
   while (true) {
     /* Handle any shadow paths before we potentially create more shadow paths. */
-    const uint32_t shadow_queued_kernel = INTEGRATOR_STATE(
-        &state->shadow, shadow_path, queued_kernel);
-    if (shadow_queued_kernel) {
-      switch (shadow_queued_kernel) {
-        case DEVICE_KERNEL_INTEGRATOR_INTERSECT_SHADOW:
-          integrator_intersect_shadow(kg, &state->shadow);
-          continue;
-        case DEVICE_KERNEL_INTEGRATOR_SHADE_SHADOW:
-          integrator_shade_shadow(kg, &state->shadow, render_buffer);
-          continue;
-        case DEVICE_KERNEL_INTEGRATOR_SHADE_LIGHT_NEE:
-          integrator_shade_light_nee(kg, &state->shadow, render_buffer);
-          continue;
-        case DEVICE_KERNEL_INTEGRATOR_SHADOW_PATH_MNEE_PENDING:
-          /* Not a real kernel, only a state to keep it alive until
-           * shade_surface uses this shadow path. */
-          break;
-        default:
-          kernel_assert(0);
-          break;
-      }
+    if (integrator_megakernel_shadow_step(kg, &state->shadow, render_buffer) ||
+        (kernel_data.atmosphere_volume.enabled &&
+         integrator_megakernel_shadow_step(kg, &state->atmosphere_shadow, render_buffer)))
+    {
+      continue;
     }
 
     /* Handle any AO paths before we potentially create more AO paths. */

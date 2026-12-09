@@ -65,6 +65,7 @@ struct LightTreeMeasure {
   BoundBox bbox = BoundBox::empty;
   OrientationBounds bcone = OrientationBounds::empty;
   float energy = 0.0f;
+  bool has_motion = false;
 
   enum empty_t { empty = 0 };
 
@@ -94,6 +95,7 @@ struct LightTreeMeasure {
       bbox.grow(measure.bbox);
       bcone = merge(bcone, measure.bcone);
       energy += measure.energy;
+      has_motion |= measure.has_motion;
     }
   }
 

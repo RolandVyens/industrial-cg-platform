@@ -825,6 +825,7 @@ static bool get_known_pass_type(blender::RenderPass &b_pass, PassType &type, Pas
   MAP_PASS("Volume Scatter", PASS_VOLUME_SCATTER, false);
   MAP_PASS("Volume Transmit", PASS_VOLUME_TRANSMIT, false);
   MAP_PASS("Volume Majorant", PASS_VOLUME_MAJORANT, false);
+  MAP_PASS("Atmosphere", PASS_ATMOSPHERE, false);
 
   MAP_PASS("Diffuse Color", PASS_DIFFUSE_COLOR, false);
   MAP_PASS("Glossy Color", PASS_GLOSSY_COLOR, false);

@@ -15,6 +15,7 @@
 #include "integrator/deep_bounded_work.h"
 #include "integrator/pass_accessor_gpu.h"
 #include "integrator/path_trace_display.h"
+#include "integrator/shadow_path_capacity.h"
 
 #include "scene/scene.h"
 #include "session/buffers.h"
@@ -54,9 +55,16 @@ class DeepDispatchWall {
 };
 }  // namespace
 
+static bool use_atmosphere_camera_mix(const KernelAtmosphereVolume &atmosphere)
+{
+  return atmosphere.enabled && atmosphere.camera_visibility > 0.0f &&
+         atmosphere.camera_visibility < 1.0f;
+}
+
 static size_t estimate_single_state_size(const uint64_t kernel_features,
                                          const int volume_stack_size,
-                                         const bool use_shadow_color)
+                                         const bool use_shadow_color,
+                                         const bool use_atmosphere_camera_mix)
 {
   size_t state_size = 0;
 
@@ -89,6 +97,8 @@ static size_t estimate_single_state_size(const uint64_t kernel_features,
 
 #define KERNEL_STRUCT_ARRAY_MEMBER(parent_struct, type, name, feature) \
   state_size += (KernelFeatureRequest(feature).test(kernel_features)) ? sizeof(gpu_state_storage<type>::gpu_type) : 0;
+#define KERNEL_STRUCT_MEMBER_RUNTIME_ATMOSPHERE_CAMERA(parent_struct, type, name) \
+  state_size += use_atmosphere_camera_mix ? sizeof(gpu_state_storage<type>::gpu_type) : 0;
 #define KERNEL_STRUCT_MEMBER_RUNTIME_SHADOW_COLOR(parent_struct, type, name, feature) \
   state_size += shadow_state_unshadowed_throughput_is_needed(kernel_features, use_shadow_color) ? \
                     sizeof(gpu_state_storage<type>::gpu_type) : \
@@ -114,6 +124,7 @@ static size_t estimate_single_state_size(const uint64_t kernel_features,
 #undef KERNEL_STRUCT_MEMBER_PACKED
 #undef KERNEL_STRUCT_ARRAY_MEMBER
 #undef KERNEL_STRUCT_MEMBER_RUNTIME_SHADOW_COLOR
+#undef KERNEL_STRUCT_MEMBER_RUNTIME_ATMOSPHERE_CAMERA
 #undef KERNEL_STRUCT_END
 #undef KERNEL_STRUCT_END_ARRAY
 
@@ -1446,7 +1457,7 @@ bool PathTraceWorkGPU::finish_native_capture(bool complete)
     if (const char *verify = std::getenv("CYCLES_EXPERIMENTAL_DEEP_FRAME_VERIFY_PAYLOAD")) {
       if (std::strcmp(verify, "1") == 0)
         std::fprintf(stderr,
-                     "DEEP_FRAME_CAMERA_RETRY domain=%llu cameras=%u retried=%zu\n",
+                     "DEEP_FRAME_CAMERA_RETRY domain=%llu cameras=%zu retried=%zu\n",
                      static_cast<unsigned long long>(batch.domain.id),
                      camera_count,
                      retried_cameras);
@@ -1508,7 +1519,9 @@ void PathTraceWorkGPU::alloc_integrator_soa()
   const uint64_t kernel_features = device_scene_->data.kernel_features;
   const bool use_shadow_color = device_scene_->data.integrator.light_flags &
                                 KERNEL_INTEGRATOR_SHADOW_COLOR;
+  const bool use_camera_mix = use_atmosphere_camera_mix(device_scene_->data.atmosphere_volume);
   if (integrator_state_soa_kernel_features_ == kernel_features &&
+      integrator_state_soa_use_atmosphere_camera_mix_ == use_camera_mix &&
       integrator_state_soa_use_shadow_color_ == use_shadow_color &&
       integrator_state_soa_volume_stack_size_ == volume_stack_size)
   {
@@ -1518,15 +1531,20 @@ void PathTraceWorkGPU::alloc_integrator_soa()
   deep_bounded_uploaded_state_.reset();
   integrator_state_soa_kernel_features_ = kernel_features;
   integrator_state_soa_use_shadow_color_ = use_shadow_color;
+  integrator_state_soa_use_atmosphere_camera_mix_ = use_camera_mix;
   integrator_state_soa_volume_stack_size_ = volume_stack_size;
 
   /* Free existing state, before state size estimation which takes into account free memory. */
   integrator_state_soa_.clear();
 
+  /* Clear all pointers to the memory freed above. The alloc_integrator_*() functions called after
+   * this one re-assign their own pointers every time, so the entire struct is rebuilt. */
+  memset(&integrator_state_gpu_, 0, sizeof(integrator_state_gpu_));
+
   /* Determine the number of path states. Deferring this for as long as possible allows the
    * back-end to make better decisions about memory availability. */
   const size_t single_state_size = estimate_single_state_size(
-      kernel_features, integrator_state_soa_volume_stack_size_, use_shadow_color);
+      kernel_features, integrator_state_soa_volume_stack_size_, use_shadow_color, use_camera_mix);
 
   max_num_paths_ = queue_->num_concurrent_states(single_state_size);
 
@@ -1562,6 +1580,8 @@ void PathTraceWorkGPU::alloc_integrator_soa()
 #define KERNEL_STRUCT_MEMBER(parent_struct, type, name, feature) \
   KERNEL_STRUCT_MEMBER_IMPL( \
       parent_struct, type, name, KernelFeatureRequest(feature).test(kernel_features))
+#define KERNEL_STRUCT_MEMBER_RUNTIME_ATMOSPHERE_CAMERA(parent_struct, type, name) \
+  KERNEL_STRUCT_MEMBER_IMPL(parent_struct, type, name, use_camera_mix)
 #define KERNEL_STRUCT_MEMBER_RUNTIME_SHADOW_COLOR(parent_struct, type, name, feature) \
   KERNEL_STRUCT_MEMBER_IMPL( \
       parent_struct, \
@@ -1585,7 +1605,6 @@ void PathTraceWorkGPU::alloc_integrator_soa()
 #endif
 
 #define KERNEL_STRUCT_ARRAY_MEMBER(parent_struct, type, name, feature) \
-  integrator_state_gpu_.parent_struct[array_index].name = nullptr; \
   if (KernelFeatureRequest(feature).test(kernel_features)) { \
     string name_str = string_printf( \
         "%sintegrator_state_" #name "_%d", shadow ? "shadow_" : "", array_index); \
@@ -1619,6 +1638,7 @@ void PathTraceWorkGPU::alloc_integrator_soa()
 #undef KERNEL_STRUCT_MEMBER
 #undef KERNEL_STRUCT_MEMBER_IMPL
 #undef KERNEL_STRUCT_MEMBER_RUNTIME_SHADOW_COLOR
+#undef KERNEL_STRUCT_MEMBER_RUNTIME_ATMOSPHERE_CAMERA
 #undef KERNEL_STRUCT_MEMBER_PACKED
 #undef KERNEL_STRUCT_ARRAY_MEMBER
 #undef KERNEL_STRUCT_END
@@ -1643,9 +1663,9 @@ void PathTraceWorkGPU::alloc_integrator_queue()
     integrator_queue_counter_.alloc(1);
     integrator_queue_counter_.zero_to_device();
     integrator_queue_counter_.copy_from_device();
-    integrator_state_gpu_.queue_counter = (IntegratorQueueCounter *)
-                                              integrator_queue_counter_.device_pointer;
   }
+  integrator_state_gpu_.queue_counter = (IntegratorQueueCounter *)
+                                            integrator_queue_counter_.device_pointer;
 
   /* Allocate data for active path index arrays. */
   if (num_queued_paths_.size() == 0) {
@@ -1711,19 +1731,17 @@ void PathTraceWorkGPU::alloc_integrator_path_split()
   if (integrator_next_shadow_path_index_.size() == 0) {
     integrator_next_shadow_path_index_.alloc(1);
     integrator_next_shadow_path_index_.zero_to_device();
-
-    integrator_state_gpu_.next_shadow_path_index =
-        (int *)integrator_next_shadow_path_index_.device_pointer;
   }
+  integrator_state_gpu_.next_shadow_path_index =
+      (int *)integrator_next_shadow_path_index_.device_pointer;
 
   if (integrator_next_main_path_index_.size() == 0) {
     integrator_next_main_path_index_.alloc(1);
     integrator_next_shadow_path_index_.data()[0] = 0;
     integrator_next_main_path_index_.zero_to_device();
-
-    integrator_state_gpu_.next_main_path_index =
-        (int *)integrator_next_main_path_index_.device_pointer;
   }
+  integrator_state_gpu_.next_main_path_index = (int *)
+                                                   integrator_next_main_path_index_.device_pointer;
 }
 
 void PathTraceWorkGPU::alloc_work_memory()
@@ -2266,7 +2284,8 @@ int2 PathTraceWorkGPU::deep_bounded_camera_limits() const
   const size_t state_size = estimate_single_state_size(
       device_scene_->data.kernel_features,
       device_scene_->data.volume_stack_size,
-      device_scene_->data.integrator.light_flags & KERNEL_INTEGRATOR_SHADOW_COLOR);
+      device_scene_->data.integrator.light_flags & KERNEL_INTEGRATOR_SHADOW_COLOR,
+      use_atmosphere_camera_mix(device_scene_->data.atmosphere_volume));
   const int states = max_num_paths_ ? max_num_paths_ : queue_->num_concurrent_states(state_size);
   const int busy = min_num_active_main_paths_ ? min_num_active_main_paths_ :
                                                states / 4;
@@ -3070,11 +3089,11 @@ bool PathTraceWorkGPU::enqueue_path_iteration()
    * If not, schedule shadow kernels first to clear out the shadow paths. */
   int num_paths_limit = INT_MAX;
 
-  if (kernel_creates_shadow_paths(kernel)) {
+  const bool use_ao = (device_scene_->data.kernel_features & KERNEL_FEATURE_AO) != 0;
+  const int shadow_paths_per_path = integrator_max_shadow_paths_per_main_path(
+      kernel, use_ao, device_scene_->data.atmosphere_volume.enabled);
+  if (shadow_paths_per_path > 0) {
     compact_shadow_paths();
-
-    /* Number of shadow paths that may be created for every scheduled path. */
-    const int shadow_paths_per_path = kernel_creates_ao_paths(kernel) ? 2 : 1;
 
     int available_shadow_paths = max_num_paths_ - integrator_next_shadow_path_index_.data()[0];
 
@@ -3117,7 +3136,7 @@ bool PathTraceWorkGPU::enqueue_path_iteration()
   enqueue_path_iteration(kernel, num_paths_limit);
 
   /* Update next shadow path index for kernels that can add shadow paths. */
-  if (kernel_creates_shadow_paths(kernel)) {
+  if (shadow_paths_per_path > 0) {
     queue_->copy_from_device(integrator_next_shadow_path_index_);
   }
 
@@ -4032,23 +4051,6 @@ int PathTraceWorkGPU::shadow_catcher_count_possible_splits()
 bool PathTraceWorkGPU::kernel_uses_sorting(DeviceKernel kernel)
 {
   return (kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE ||
-          kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE_RAYTRACE);
-}
-
-bool PathTraceWorkGPU::kernel_creates_shadow_paths(DeviceKernel kernel)
-{
-  return (kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE ||
-          kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE_RAYTRACE ||
-          kernel == DEVICE_KERNEL_INTEGRATOR_INTERSECT_MNEE ||
-          kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_VOLUME ||
-          kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_VOLUME_RAY_MARCHING ||
-          kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_DEDICATED_LIGHT);
-}
-
-bool PathTraceWorkGPU::kernel_creates_ao_paths(DeviceKernel kernel)
-{
-  return (device_scene_->data.kernel_features & KERNEL_FEATURE_AO) &&
-         (kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE ||
           kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE_RAYTRACE);
 }
 

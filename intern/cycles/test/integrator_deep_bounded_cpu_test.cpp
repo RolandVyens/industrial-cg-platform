@@ -1,6 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 Blender Authors
  * SPDX-License-Identifier: Apache-2.0 */
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <gtest/gtest.h>
@@ -8,8 +9,10 @@
 
 #include "device/device.h"
 #include "integrator/deep_bounded_cpu.h"
+#include "integrator_atmosphere_local_deep_fixture.h"
 #include "session/buffers.h"
 #include "session/deep_frame_production.h"
+#include "util/half.h"
 
 namespace {
 using std::isfinite;
@@ -294,6 +297,148 @@ TEST_F(DeepBoundedCPU, PhysicalRGBAndAlphaConsumerShareTypedPayload)
   EXPECT_NEAR(value(*a, 12), 2, 1e-5f);
   EXPECT_NEAR(value(*a, 16), 1, 1e-5f);
   EXPECT_FLOAT_EQ(value(*a, 20), 1);
+}
+
+TEST_F(DeepBoundedCPU, HalfAlphaPreservesAccumulatedCoverage)
+{
+  /* Actual soft-window pixel (38, 36): independent half rounding misses the
+   * 1e-4 flattened-alpha budget despite every individual alpha rounding correctly. */
+  const float alphas[] = {0.0467087738f, 0.0391096920f, 0.0204614680f, 0.0254898779f,
+                          0.0133507689f, 0.0773630664f, 0.1342380494f, 0.0137696238f,
+                          0.0572365522f, 0.0799945891f, 0.0201049801f, 0.0556465760f,
+                          0.0268386714f, 0.2787137628f};
+  CPUConsumer c(true);
+  c.configs[0].config.precision = DeepCanonicalPrecision::Half;
+  c.configs[0].config.alpha_tolerance = 0;
+  c.configs[0].config.depth_tolerance = 0;
+  DeepBoundedCPUWork w(*device, c);
+  ASSERT_TRUE(w.configure(params, params, 2, true, 0));
+  const auto *binding = w.begin_sample(0, 0, 0, 0);
+  ASSERT_TRUE(binding);
+  float expected = 0;
+  for (uint32_t i = 0; i < std::size(alphas); ++i) {
+    DeepBoundedRecord<true> r = {};
+    r.z = float(i + 1);
+    r.z_back = float(i + 2);
+    r.alpha = alphas[i];
+    r.object = DEEP_BOUNDED_NONSURFACE;
+    deep_bounded_store(binding->raw, uint64_t(i) * binding->packet.root_capacity, r);
+    expected = fmaf(1 - expected, r.alpha, expected);
+  }
+  *deep_bounded_ptr<uint32_t>(binding->headers) = DEEP_BOUNDED_VALID | std::size(alphas);
+  ASSERT_TRUE(w.end_sample(0));
+  ASSERT_TRUE(w.close_tile());
+  ASSERT_TRUE(w.drain());
+  const auto &p = *c.published->consumers[0];
+  ASSERT_TRUE(p.half);
+  float actual = 0;
+  for (size_t i = 0; i < p.count; ++i) {
+    uint16_t bits;
+    std::memcpy(&bits, p.planes.data() + p.count * 8 + (i * 4 + 3) * 2, 2);
+    actual = fmaf(1 - actual, half_to_float(half(bits)), actual);
+  }
+  EXPECT_NEAR(actual, expected, 1e-4f);
+}
+
+TEST_F(DeepBoundedCPU, CapturedLocalAbsorptionInsertion)
+{
+  CPUConsumer c(true);
+  c.configs[0].config.alpha_tolerance = .01;
+  c.configs[0].config.depth_tolerance = .01;
+  DeepBoundedCPUWork w(*device, c);
+  ASSERT_TRUE(w.configure(params, params, 2, true, 0));
+  const float cuts[] = {2, 5, 9};
+  double expected[3] = {};
+  uint32_t sample = 0;
+  for (const auto &segments : atmosphere_local_deep_fixture) {
+    const auto *binding = w.begin_sample(0, 0, 0, sample++);
+    ASSERT_TRUE(binding);
+    double transmission[3] = {1, 1, 1};
+    uint32_t count = 0;
+    for (uint32_t medium = 0; medium < 3; ++medium) {
+      const auto &v = segments[medium];
+      for (uint32_t part = 0; part < 3; ++part) {
+        DeepBoundedRecord<true> record = {};
+        record.z = part == 0 ? v.z : v.point;
+        record.z_back = part == 2 ? v.back : v.point;
+        record.alpha = part == 0 ? v.near_alpha : part == 2 ? v.far_alpha : 0;
+        record.object = DEEP_BOUNDED_NONSURFACE;
+        if (part == 1) {
+          record.object |= DEEP_BOUNDED_ELIGIBLE;
+          record.shader = DEEP_BOUNDED_ATMOSPHERE_SHADER;
+          record.rgb[0] = record.rgb[1] = record.rgb[2] = v.radiance;
+        }
+        else if (medium == 1) {
+          record.object |= DEEP_BOUNDED_ELIGIBLE;
+          record.shader = DEEP_BOUNDED_ATMOSPHERE_NATIVE_SHADER;
+        }
+        deep_bounded_store(binding->raw, count++, record);
+        for (uint32_t cut = 0; cut < 3; ++cut) {
+          const double fraction = record.z_back > record.z ?
+                                      std::clamp((double(cuts[cut]) - record.z) /
+                                                     (record.z_back - record.z),
+                                                 0.0,
+                                                 1.0) :
+                                      double(cuts[cut] >= record.z);
+          transmission[cut] *= std::pow(1.0 - record.alpha, fraction);
+        }
+      }
+    }
+    for (uint32_t cut = 0; cut < 3; ++cut) {
+      expected[cut] += transmission[cut] / std::size(atmosphere_local_deep_fixture);
+    }
+    *deep_bounded_ptr<uint32_t>(binding->headers) = DEEP_BOUNDED_VALID | count;
+    ASSERT_TRUE(w.end_sample(0));
+  }
+  ASSERT_TRUE(w.close_tile());
+  ASSERT_TRUE(w.drain());
+  const auto &p = *c.published->consumers[0];
+  ASSERT_LE(p.count, 32u);
+  for (uint32_t cut = 0; cut < 3; ++cut) {
+    double transmission = 1;
+    for (size_t j = 0; j < p.count; ++j) {
+      const double z = value(p, j * 4), back = value(p, (p.count + j) * 4);
+      const double alpha = value(p, p.count * 8 + (j * 4 + 3) * 4);
+      const double fraction = back > z ? std::clamp((cuts[cut] - z) / (back - z), 0.0, 1.0) :
+                                         double(cuts[cut] >= z);
+      transmission *= std::pow(1 - alpha, fraction);
+    }
+    EXPECT_NEAR(transmission, expected[cut], .0025) << "cut=" << cuts[cut];
+  }
+}
+
+TEST_F(DeepBoundedCPU, ManyMediumBoundariesKeepCapacityAndTotalCoverage)
+{
+  CPUConsumer c(true);
+  c.configs[0].config.alpha_tolerance = 0;
+  c.configs[0].config.depth_tolerance = 0;
+  DeepBoundedCPUWork w(*device, c);
+  ASSERT_TRUE(w.configure(params, params, 2, true, 0));
+  for (int sample = 0; sample < 2; ++sample) {
+    const auto *binding = w.begin_sample(0, 0, 0, sample);
+    ASSERT_TRUE(binding);
+    for (uint32_t j = 0; j < 32; ++j) {
+      DeepBoundedRecord<true> record = {};
+      record.z = 1 + j + .5f * sample;
+      record.z_back = record.z + 1;
+      record.alpha = .01f;
+      record.object = DEEP_BOUNDED_NONSURFACE;
+      record.shader = (j & 1) ? 0 : DEEP_BOUNDED_ATMOSPHERE_NATIVE_SHADER;
+      deep_bounded_store(binding->raw, j, record);
+    }
+    *deep_bounded_ptr<uint32_t>(binding->headers) = DEEP_BOUNDED_VALID | 32;
+    ASSERT_TRUE(w.end_sample(0));
+  }
+  ASSERT_TRUE(w.close_tile());
+  ASSERT_TRUE(w.drain());
+  const auto &p = *c.published->consumers[0];
+  ASSERT_LE(p.count, 32u);
+  float transmission = 1;
+  for (size_t j = 0; j < p.count; ++j) {
+    transmission *= 1 - value(p, p.count * 8 + (j * 4 + 3) * 4);
+  }
+  EXPECT_NEAR(transmission, powf(.99f, 32), 1e-5f);
+  EXPECT_EQ(w.error_flags(), 0u);
 }
 
 TEST_F(DeepBoundedCPU, ValidEmptyCameraDilutesPopulationButSkippedCameraDoesNot)

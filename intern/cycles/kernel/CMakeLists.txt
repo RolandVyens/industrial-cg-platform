@@ -172,6 +172,7 @@ set(SRC_KERNEL_CAMERA_HEADERS
 
 set(SRC_KERNEL_FILM_HEADERS
   film/adaptive_sampling.h
+  film/atmosphere_passes.h
   film/aov_passes.h
   film/data_passes.h
   film/deep_write.h
@@ -184,6 +185,15 @@ set(SRC_KERNEL_FILM_HEADERS
 )
 
 set(SRC_KERNEL_INTEGRATOR_HEADERS
+  integrator/atmosphere_volume.h
+  integrator/atmosphere_volume_deep.h
+  integrator/atmosphere_volume_estimator.h
+  integrator/atmosphere_volume_field.h
+  integrator/atmosphere_volume_light.h
+  integrator/atmosphere_volume_light_bounds.h
+  integrator/atmosphere_volume_medium.h
+  integrator/atmosphere_volume_sampling.h
+  integrator/atmosphere_volume_visibility.h
   integrator/deep_bounded_schema.h
   integrator/deep_bounded_types.h
   integrator/deep_bounded_capture.h
@@ -243,6 +253,8 @@ set(SRC_KERNEL_LIGHT_HEADERS
   light/common.h
   light/distribution.h
   light/light.h
+  light/motion.h
+  light/params.h
   light/point.h
   light/sample.h
   light/spot.h
@@ -446,7 +458,9 @@ if(WITH_CYCLES_DEVICE_OPTIX AND CUDA_NVCC_EXECUTABLE)
     COMMAND ${CUDA_NVCC_EXECUTABLE} -std=c++17 --ptx -arch=compute_50
       -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
       -I "${CMAKE_CURRENT_SOURCE_DIR}/.." -o "${deep_bounded_ptx}" "${deep_bounded_source}"
-    DEPENDS "${deep_bounded_source}" ${SRC_KERNEL_INTEGRATOR_HEADERS}
+    DEPENDS "${deep_bounded_source}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../integrator/deep_bounded_encoding.h"
+      ${SRC_KERNEL_INTEGRATOR_HEADERS}
     VERBATIM
   )
   set(deep_bounded_binaries "${deep_bounded_ptx}")

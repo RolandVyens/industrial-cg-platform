@@ -39,6 +39,11 @@ class Shader;
 class ShaderGraph;
 class TaskPool;
 
+struct AtmosphereProgram {
+  Shader *density = nullptr;
+  Shader *color = nullptr;
+};
+
 struct BlenderDeepOutputRequirements {
   bool direct = false;
   bool compositor = false;
@@ -242,6 +247,9 @@ class BlenderSync {
   /* Light */
   Geometry *create_light(BObjectInfo &b_ob_info);
   void sync_light(BObjectInfo &b_ob_info, Light *light);
+  void sync_light_motion_init(BObjectInfo &b_ob_info, Object *object);
+  void sync_light_motion(blender::Depsgraph &b_depsgraph, float relative_time);
+  void finish_light_motion();
   void sync_background_light(blender::bScreen *b_screen, blender::View3D *b_v3d);
 
   /* Particles */
@@ -286,8 +294,16 @@ class BlenderSync {
   /** Remember which geometries come from which objects to be able to sync them after changes. */
   map<void *, set<blender::ID *>> instance_geometries_by_object;
   set<float> motion_times;
+  struct LightMotionCapture {
+    blender::ID *original_id = nullptr;
+    bool equal_axes = false;
+    vector<float2> keys;
+    vector<bool> captured;
+  };
+  map<pair<Light *, uint>, LightMotionCapture> light_motion_capture;
   void *world_map;
   bool world_recalc;
+  AtmosphereProgram atmosphere_program;
   BlenderViewportParameters viewport_parameters;
 
   Scene *scene;

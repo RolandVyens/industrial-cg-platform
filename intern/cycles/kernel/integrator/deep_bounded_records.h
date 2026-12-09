@@ -142,6 +142,51 @@ __device__ __forceinline__ uint64_t deep_bounded_terminal_index(
   return UINT64_MAX;
 }
 
+constexpr uint32_t DEEP_BOUNDED_ATMOSPHERE_SHADER = 2;
+constexpr uint32_t DEEP_BOUNDED_ATMOSPHERE_NATIVE_SHADER = 3;
+constexpr uint32_t DEEP_BOUNDED_ATMOSPHERE_RAW_ANCHOR = 1;
+
+__device__ __forceinline__ bool deep_bounded_atmosphere_source(const uint32_t object,
+                                                               const uint32_t shader)
+{
+  return object == (DEEP_BOUNDED_NONSURFACE | DEEP_BOUNDED_ELIGIBLE) &&
+         shader == DEEP_BOUNDED_ATMOSPHERE_SHADER;
+}
+
+template<bool Physical>
+__device__ __forceinline__ bool deep_bounded_atmosphere_source(
+    const DeepBoundedRecord<Physical> &record)
+{
+  return deep_bounded_atmosphere_source(record.object, record.shader);
+}
+
+__device__ __forceinline__ bool deep_bounded_native_volume_shader(const uint32_t shader)
+{
+  return shader == 0 || shader == DEEP_BOUNDED_ATMOSPHERE_NATIVE_SHADER;
+}
+
+template<bool Physical>
+__device__ __forceinline__ uint32_t
+deep_bounded_atmosphere_medium(const DeepBoundedRecord<Physical> &record)
+{
+  if constexpr (Physical) {
+    if (record.z_back > record.z &&
+        (record.object & ~DEEP_BOUNDED_ELIGIBLE) == DEEP_BOUNDED_NONSURFACE)
+    {
+      return record.shader == DEEP_BOUNDED_ATMOSPHERE_NATIVE_SHADER ? 2u : 1u;
+    }
+  }
+  return 0;
+}
+
+__device__ __forceinline__ bool deep_bounded_native_source(const DeepBoundedPlanes &raw,
+                                                           const uint64_t index,
+                                                           const uint32_t object)
+{
+  return (object & DEEP_BOUNDED_ELIGIBLE) &&
+         !deep_bounded_atmosphere_source(object, deep_bounded_load_shader(raw, index));
+}
+
 /* Physical whole contributions use the current raw chain, whose source flags
  * retain their native meaning. Keep the general nearest/first exact match;
  * a unique eligible record with an exact endpoint needs no distance search. */
@@ -153,7 +198,7 @@ __device__ __forceinline__ uint64_t deep_bounded_rgb_source_index(
     return UINT64_MAX;
   }
   if (count == 1) {
-    if (!(deep_bounded_load_object(raw, root) & DEEP_BOUNDED_ELIGIBLE)) {
+    if (!deep_bounded_native_source(raw, root, deep_bounded_load_object(raw, root))) {
       return UINT64_MAX;
     }
     if (anchor == deep_bounded_ptr<const float>(raw.z)[root] ||
@@ -167,13 +212,13 @@ __device__ __forceinline__ uint64_t deep_bounded_rgb_source_index(
   for (uint32_t i = 0; i < count; ++i) {
     const uint64_t index = root + uint64_t(i) * stride;
     const uint32_t object = deep_bounded_load_object(raw, index);
-    if (!(object & DEEP_BOUNDED_ELIGIBLE)) {
+    if (!deep_bounded_native_source(raw, index, object)) {
       continue;
     }
     const float z = deep_bounded_ptr<const float>(raw.z)[index];
     const float back = deep_bounded_ptr<const float>(raw.z_back)[index];
     const bool volume = (object & ~DEEP_BOUNDED_ELIGIBLE) == DEEP_BOUNDED_NONSURFACE &&
-                        deep_bounded_load_shader(raw, index) == 0;
+                        deep_bounded_native_volume_shader(deep_bounded_load_shader(raw, index));
     const float distance = fmaxf(fmaxf(z - anchor, anchor - back), 0.0f);
     if (distance < nearest) {
       best = index;
@@ -218,7 +263,7 @@ __device__ __forceinline__ bool deep_bounded_rgb_source_exact_kind(
     const float back)
 {
   const bool volume = (object & ~DEEP_BOUNDED_ELIGIBLE) == DEEP_BOUNDED_NONSURFACE &&
-                      deep_bounded_load_shader(raw, index) == 0;
+                      deep_bounded_native_volume_shader(deep_bounded_load_shader(raw, index));
   return (kind == DeepBoundedSourceKind::VOLUME && volume) ||
          (kind == DeepBoundedSourceKind::POINT && z == back && !volume);
 }
@@ -267,7 +312,7 @@ deep_bounded_rgb_source_index_ordered(const DeepBoundedPlanes &raw,
     if (distance > nearest)
       break;
     const uint32_t object = deep_bounded_load_object(raw, index);
-    if (!(object & DEEP_BOUNDED_ELIGIBLE))
+    if (!deep_bounded_native_source(raw, index, object))
       continue;
     if (distance < nearest || (distance == nearest && best != UINT64_MAX && index < best)) {
       nearest = distance;
@@ -288,7 +333,7 @@ deep_bounded_rgb_source_index_ordered(const DeepBoundedPlanes &raw,
     if (distance > nearest)
       break;
     const uint32_t object = deep_bounded_load_object(raw, index);
-    if (!(object & DEEP_BOUNDED_ELIGIBLE))
+    if (!deep_bounded_native_source(raw, index, object))
       continue;
     if (distance < nearest) {
       nearest = distance;
@@ -443,6 +488,25 @@ __device__ __forceinline__ bool deep_bounded_ordinary(const DeepBoundedRecord<Ph
     return false;
   }
   if constexpr (Physical) {
+    if (mature_colour && !same_point && group_point && candidate_point &&
+        deep_bounded_atmosphere_source(group) && deep_bounded_atmosphere_source(candidate))
+    {
+      if (!depth_match) {
+        return false;
+      }
+      const float a = fmaxf(fabsf(group.rgb[0]), fmaxf(fabsf(group.rgb[1]), fabsf(group.rgb[2])));
+      const float b = fmaxf(fabsf(candidate.rgb[0]),
+                            fmaxf(fabsf(candidate.rgb[1]), fabsf(candidate.rgb[2])));
+      if (a == 0.0f || b == 0.0f) {
+        return true;
+      }
+      for (int c = 0; c < 3; ++c) {
+        if (fabsf(group.rgb[c] / a - candidate.rgb[c] / b) > policy.colour_relative) {
+          return false;
+        }
+      }
+      return true;
+    }
     if (mature_colour && !same_point) {
       const float q = group.alpha + candidate.alpha;
       for (int c = 0; c < 3; ++c) {
@@ -478,16 +542,52 @@ __device__ __forceinline__ bool deep_bounded_volume_point(const DeepBoundedRecor
 {
   /* Background uses shader 1. It is not a volume scattering point. */
   return r.z == r.z_back && (r.object & ~DEEP_BOUNDED_ELIGIBLE) == DEEP_BOUNDED_NONSURFACE &&
-         r.shader == 0;
+         deep_bounded_native_volume_shader(r.shader);
 }
 
-template<bool Physical, bool TrackDepth> struct DeepBoundedGroup {
+template<bool Physical>
+__device__ __forceinline__ float deep_bounded_atmosphere_energy(
+    const DeepBoundedRecord<Physical> &record)
+{
+  if constexpr (Physical) {
+    if (deep_bounded_atmosphere_source(record)) {
+      return fmaxf(fabsf(record.rgb[0]), fmaxf(fabsf(record.rgb[1]), fabsf(record.rgb[2])));
+    }
+  }
+  return 0.0f;
+}
+
+template<bool Physical, bool TrackDepth, bool TrackExtinction = false> struct DeepBoundedGroup {
+  static constexpr uint32_t atmosphere_interval = 1u;
+  static constexpr uint32_t native_absorption_event = 2u;
+  static constexpr uint32_t other_geometry = 4u;
+
   DeepBoundedRecord<Physical> record;
   float representative_q;
   float moment = 0.0f;
   float last_z;
+  float atmosphere_energy = 0.0f;
+  float extinction_moment = 0.0f;
+  float extinction_end = 0.0f;
+  uint32_t extinction_sources = 0u;
   bool volume;
   bool mature;
+
+  __device__ __forceinline__ static uint32_t extinction_source(
+      const DeepBoundedRecord<Physical> &sample)
+  {
+    /* Unbound non-surface intervals carry only Atmosphere extinction. Native
+     * volume intervals remain eligible for radiance attribution. */
+    if (sample.z < sample.z_back && sample.object == DEEP_BOUNDED_NONSURFACE &&
+        sample.shader != DEEP_BOUNDED_ATMOSPHERE_NATIVE_SHADER)
+    {
+      return atmosphere_interval;
+    }
+    if (sample.alpha > 0.0f && deep_bounded_volume_point(sample)) {
+      return native_absorption_event;
+    }
+    return other_geometry;
+  }
 
   __device__ __forceinline__ DeepBoundedGroup(const DeepBoundedRecord<Physical> &first,
                                               const bool mature)
@@ -497,6 +597,16 @@ template<bool Physical, bool TrackDepth> struct DeepBoundedGroup {
         volume(TrackDepth && mature && deep_bounded_volume_point(first)),
         mature(mature)
   {
+    if constexpr (Physical && TrackExtinction) {
+      extinction_sources = extinction_source(first);
+      extinction_end = first.z_back;
+      extinction_moment = 0.5f * first.alpha * (first.z_back - first.z);
+    }
+    if constexpr (Physical && TrackDepth) {
+      if (mature && first.z == first.z_back) {
+        atmosphere_energy = deep_bounded_atmosphere_energy(first);
+      }
+    }
   }
 
   __device__ __forceinline__ void append(const DeepBoundedRecord<Physical> &candidate,
@@ -521,6 +631,42 @@ template<bool Physical, bool TrackDepth> struct DeepBoundedGroup {
           moment = fmaf(candidate.alpha, candidate.z - record.z, moment);
           last_z = candidate.z;
         }
+      }
+    }
+    if constexpr (Physical && TrackDepth) {
+      if (atmosphere_energy > 0.0f) {
+        const float w = candidate.z == candidate.z_back ?
+                            deep_bounded_atmosphere_energy(candidate) : 0.0f;
+        if (w > 0.0f) {
+          moment = fmaf(w, candidate.z - record.z, moment);
+          atmosphere_energy += w;
+          last_z = candidate.z;
+        }
+        else {
+          atmosphere_energy = 0.0f;
+        }
+      }
+    }
+    if constexpr (Physical && TrackExtinction) {
+      if (!(extinction_sources & other_geometry)) {
+        extinction_sources |= extinction_source(candidate);
+        const float center = candidate.z + 0.5f * (candidate.z_back - candidate.z);
+        extinction_moment = fmaf(candidate.alpha, center - record.z, extinction_moment);
+        extinction_end = fmaxf(extinction_end, candidate.z_back);
+      }
+    }
+    /* Under K32 pressure, the first record can be a zero-opacity Atmosphere
+     * scatter point at the front of an extinction interval. Folding the interval
+     * into an opaque point moves all its extinction before an inserted object. */
+    if constexpr (Physical) {
+      if (mature && !ordinary_group && record.z_back == record.z &&
+          deep_bounded_atmosphere_source(record) && candidate.z_back > candidate.z &&
+          (candidate.object & ~DEEP_BOUNDED_ELIGIBLE) == DEEP_BOUNDED_NONSURFACE)
+      {
+        record.z_back = candidate.z_back;
+        record.object = candidate.object;
+        record.shader = candidate.shader;
+        record.normal = candidate.normal;
       }
     }
     if (record.z_back > record.z) {
@@ -549,9 +695,26 @@ template<bool Physical, bool TrackDepth> struct DeepBoundedGroup {
   __device__ __forceinline__ DeepBoundedRecord<Physical> finish() const
   {
     auto result = record;
+    if constexpr (Physical && TrackExtinction) {
+      /* A run of native absorption events and pure fog intervals has coverage
+       * concentrated near the events. Keep its opacity centroid instead of
+       * spreading the event mass across the whole interval on every merge. */
+      if (extinction_sources == (atmosphere_interval | native_absorption_event) &&
+          record.alpha > 0.0f && record.rgb[0] == 0.0f && record.rgb[1] == 0.0f &&
+          record.rgb[2] == 0.0f)
+      {
+        const float center = record.z + extinction_moment / record.alpha;
+        result.z = result.z_back = fminf(extinction_end, fmaxf(record.z, center));
+        result.object = DEEP_BOUNDED_NONSURFACE | DEEP_BOUNDED_ELIGIBLE;
+        result.shader = 0;
+        return result;
+      }
+    }
     if constexpr (TrackDepth) {
-      if (volume && moment > 0.0f && record.alpha > 0.0f) {
-        result.z = fminf(last_z, fmaxf(record.z, record.z + moment / record.alpha));
+      const float depth_weight = atmosphere_energy > 0.0f ? atmosphere_energy :
+                                 volume ? record.alpha : 0.0f;
+      if (moment > 0.0f && depth_weight > 0.0f) {
+        result.z = fminf(last_z, fmaxf(record.z, record.z + moment / depth_weight));
         result.z_back = result.z;
       }
     }
@@ -585,8 +748,15 @@ deep_bounded_partition(const DeepBoundedRecord<Physical> *input,
     if (i < count) {
       const auto &record = input[i];
       const bool forced = record.alpha <= pressure;
-      if (forced ||
-          deep_bounded_ordinary(group.record, record, policy, 1.0f - prefix, mature_colour))
+      const bool preserve_anchor =
+          !mature_colour &&
+          ((deep_bounded_atmosphere_source(group.record) &&
+            group.record.normal == DEEP_BOUNDED_ATMOSPHERE_RAW_ANCHOR) ||
+           (deep_bounded_atmosphere_source(record) &&
+            record.normal == DEEP_BOUNDED_ATMOSPHERE_RAW_ANCHOR));
+      if (!preserve_anchor &&
+          (forced ||
+           deep_bounded_ordinary(group.record, record, policy, 1.0f - prefix, mature_colour)))
       {
         group.append(record, !forced);
         continue;
@@ -594,7 +764,9 @@ deep_bounded_partition(const DeepBoundedRecord<Physical> *input,
       /* Raising pressure across an already ordinary-merged record cannot
        * change this partition. Only rejected boundaries can change it. */
       if constexpr (TrackPressure) {
-        next_pressure = fminf(next_pressure, record.alpha);
+        if (!preserve_anchor) {
+          next_pressure = fminf(next_pressure, record.alpha);
+        }
       }
     }
     const float q = group.record.alpha;
@@ -755,19 +927,52 @@ deep_bounded_reduce_mature_finite(DeepBoundedRecord<Physical> *input,
     for (uint32_t i = 0; i < ordinary; ++i)
       total += input[i].alpha;
   }
-  const float scale = total > 0.0f ? float(capacity) / total : float(capacity) / float(ordinary);
+  float fog_energy = 0.0f;
+  uint32_t medium_cuts = 0, previous_medium = 0;
+  if constexpr (Physical) {
+    for (uint32_t i = 0; i < ordinary; ++i) {
+      fog_energy += deep_bounded_atmosphere_energy(input[i]);
+      const uint32_t medium = deep_bounded_atmosphere_medium(input[i]);
+      if (medium) {
+        medium_cuts += previous_medium && previous_medium != medium;
+        previous_medium = medium;
+      }
+    }
+  }
+  /* Reserve cuts inside the existing K slots, like finite runs around a terminal.
+   * Complex input with more boundaries than slots keeps the bounded approximation. */
+  const bool preserve_medium = medium_cuts > 0 && medium_cuts < capacity;
+  const uint32_t bins = preserve_medium ? capacity - medium_cuts : capacity;
+  const bool mix_fog = fog_energy > 0.0f && isfinite(fog_energy);
+  const float energy_scale = mix_fog ? (total > 0.0f ? total / fog_energy : 1.0f / fog_energy) :
+                                      0.0f;
+  const float mass = mix_fog ? (total > 0.0f ? 2.0f * total : 1.0f) : total;
+  const float scale = mass > 0.0f ? float(bins) / mass : float(bins) / float(ordinary);
   float consumed = 0.0f;
   uint32_t written = 0, previous_bin = UINT32_MAX;
-  DeepBoundedGroup<Physical, true> group(input[0], true);
+  previous_medium = 0;
+  DeepBoundedGroup<Physical, true, true> group(input[0], true);
   for (uint32_t i = 0; i <= ordinary; ++i) {
     uint32_t bin = UINT32_MAX;
     if (i < ordinary) {
       const auto &record = input[i];
-      const float center = total > 0.0f ? consumed + 0.5f * record.alpha : float(i);
-      const float position = fminf(float(capacity - 1), fmaxf(0.0f, center * scale));
+      const float weight = record.alpha +
+                           (mix_fog ? deep_bounded_atmosphere_energy(record) * energy_scale : 0.0f);
+      const float center = mass > 0.0f ? consumed + 0.5f * weight : float(i);
+      const float position = fminf(float(bins - 1), fmaxf(0.0f, center * scale));
       bin = uint32_t(position);
-      consumed += record.alpha;
-      if (i && bin == previous_bin) {
+      consumed += weight;
+      bool medium_boundary = false;
+      if constexpr (Physical) {
+        if (preserve_medium) {
+          const uint32_t medium = deep_bounded_atmosphere_medium(record);
+          if (medium) {
+            medium_boundary = previous_medium && previous_medium != medium;
+            previous_medium = medium;
+          }
+        }
+      }
+      if (i && bin == previous_bin && !medium_boundary) {
         group.append(record, false);
         continue;
       }
@@ -780,7 +985,7 @@ deep_bounded_reduce_mature_finite(DeepBoundedRecord<Physical> *input,
       prefix = deep_bounded_unit(prefix + q);
     }
     if (i < ordinary) {
-      group = DeepBoundedGroup<Physical, true>(input[i], true);
+      group = DeepBoundedGroup<Physical, true, true>(input[i], true);
       previous_bin = bin;
     }
   }

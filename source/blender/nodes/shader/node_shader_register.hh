@@ -16,6 +16,7 @@ void register_node_type_sh_group();
 
 void register_node_type_sh_add_shader();
 void register_node_type_sh_ambient_occlusion();
+void register_node_type_sh_atmosphere_volume();
 void register_node_type_sh_attribute();
 void register_node_type_sh_background();
 void register_node_type_sh_bevel();

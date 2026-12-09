@@ -50,6 +50,7 @@ set(SRC_HEADERS
   deep_bounded_work_internal.h
   deep_bounded_work.h
   deep_bounded_cpu.h
+  deep_bounded_encoding.h
   deep_frame_capture.h
   deep_gpu_frame_work.h
   deep_control_journal.h
@@ -79,6 +80,7 @@ set(SRC_HEADERS
   path_trace_work_gpu.h
   render_scheduler.h
   shader_eval.h
+  shadow_path_capacity.h
   work_balancer.h
   work_tile_scheduler.h
 )

@@ -9,6 +9,8 @@
 #include "util/math_fast.h"
 #include "util/progress.h"
 
+#include <array>
+
 CCL_NAMESPACE_BEGIN
 
 float OrientationBounds::calculate_measure() const
@@ -80,6 +82,102 @@ LightTreeEmitter::LightTreeEmitter(Object *object, const int object_id) : object
 {
   centroid = object->bounds.center();
   light_set_membership = object->get_light_set_membership();
+}
+
+/* Bound the interpolation actually used by the renderer. Rotation preserves lengths;
+ * translation, pivot shift, shape and scale columns are linear on each key interval.
+ * This is build-time work only, with no second tree or persistent key cache. */
+static bool light_tree_motion_measure(const Object *object,
+                                      LightTreeMeasure &measure,
+                                      float3 &centroid)
+{
+  const Light *lamp = static_cast<const Light *>(object->get_geometry());
+  const LightMotionInfo &info = *object->light_motion;
+  measure.has_motion = true;
+  if (lamp->is_sun_light()) {
+    measure.bcone.axis = info.sun_direction;
+    measure.bcone.theta_o = M_PI_F;
+    return true;
+  }
+
+  const bool moving = info.descriptor & LIGHT_MOTION_TRANSFORM;
+  const auto &motion = object->get_motion();
+  const size_t num_transforms = moving ? motion.size() : 1;
+  std::array<DecomposedTransform, TRANSFORM_MAX_MOTION_STEPS> keys;
+  if (!transform_motion_decompose(keys.data(),
+                                  moving ? motion.data() : &object->get_tfm(),
+                                  num_transforms,
+                                  moving ? object->get_motion_pivot() : zero_float3()))
+    return false;
+
+  const AreaLight *area = dynamic_cast<const AreaLight *>(lamp);
+  const PointLight *point = dynamic_cast<const PointLight *>(lamp);
+  const float2 size = area ? make_float2(area->get_sizeu(), area->get_sizev()) :
+                             make_float2(point->get_radius(), 0);
+  const vector<float2> *shapes = (info.descriptor & LIGHT_MOTION_SHAPE) ?
+                                     &lamp->motion_shapes.at(info.steps) :
+                                     nullptr;
+  const size_t count = shapes ? shapes->size() : num_transforms;
+  assert(num_transforms == 1 || num_transforms == count);
+  measure.bbox = BoundBox::empty;
+  float peak_area = 0;
+  bool direction_changes = false;
+  for (size_t i = 0; i < std::max(size_t(1), count - 1); ++i) {
+    const size_t j = std::min(i + 1, count - 1);
+    const DecomposedTransform &a = keys[num_transforms > 1 ? i : 0];
+    const DecomposedTransform &b = keys[num_transforms > 1 ? j : 0];
+    const float2 sa = shapes ? (*shapes)[i] : size;
+    const float2 sb = shapes ? (*shapes)[j] : size;
+    const float3 ca = make_float3(a.z.z, a.w.y, a.w.z);
+    const float3 cb = make_float3(b.z.z, b.w.y, b.w.z);
+    float radius = fmaxf(len(ca), len(cb));
+    if (area) {
+      const float u = fmaxf(sa.x, sb.x) * fmaxf(fabsf(a.y.w), fabsf(b.y.w));
+      const float v = fmaxf(sa.y, sb.y) *
+                      fmaxf(len(make_float2(a.z.x, a.z.w)), len(make_float2(b.z.x, b.z.w)));
+      radius += 0.5f * (u + v);
+      peak_area = fmaxf(peak_area, u * v * (area->get_ellipse() ? M_PI_4_F : 1.0f));
+    }
+    else {
+      const float r = fmaxf(sa.x, sb.x);
+      radius += r;
+      float surface = 4.0f * M_PI_F * sqr(r);
+      /* Includes the native zero/underflow branch, whose area is 4, not 0. */
+      /* Device fast-math can flush r^2 before the area multiplication. */
+      if (sqr(fminf(sa.x, sb.x)) <= FLT_MIN)
+        surface = fmaxf(surface, 4.0f);
+      peak_area = fmaxf(peak_area, surface);
+    }
+    const float3 extent = make_float3(radius);
+    measure.bbox.grow(make_float3(a.y) - extent);
+    measure.bbox.grow(make_float3(a.y) + extent);
+    measure.bbox.grow(make_float3(b.y) - extent);
+    measure.bbox.grow(make_float3(b.y) + extent);
+
+    /* A fixed QR rotation alone does not imply a fixed emission axis under shear. */
+    direction_changes |= a.x != b.x || a.z.y != b.z.y || a.w.x != b.w.x || a.w.w != b.w.w;
+    if (lamp->is_spot_light())
+      direction_changes |= a.y.w != b.y.w || a.z.x != b.z.x || a.z.w != b.z.w;
+  }
+  if (direction_changes && !lamp->is_point_light())
+    measure.bcone.theta_o = M_PI_F;
+  if (is_zero(measure.bcone.axis)) {
+    /* Center may be degenerate although other shutter times emit. */
+    measure.bcone.axis = make_float3(0, 0, 1);
+    measure.bcone.theta_o = M_PI_F;
+  }
+  measure.energy = lamp->light_tree_base_energy() * (lamp->get_normalize() ? 1.0f : peak_area);
+  if (!isfinite_safe(measure.energy) || !isfinite_safe(measure.bbox.min) ||
+      !isfinite_safe(measure.bbox.max))
+    return false;
+  /* Outward rounding covers the small FP32 compose/normalization error. */
+  const float3 rounding = 32.0f * FLT_EPSILON *
+                          max(one_float3(), max(fabs(measure.bbox.min), fabs(measure.bbox.max)));
+  measure.bbox.min -= rounding;
+  measure.bbox.max += rounding;
+  centroid = measure.bbox.center();
+  return isfinite_safe(measure.bbox.min) && isfinite_safe(measure.bbox.max) &&
+         isfinite_safe(centroid);
 }
 
 LightTreeEmitter::LightTreeEmitter(Scene *scene,
@@ -201,8 +299,12 @@ LightTreeEmitter::LightTreeEmitter(Scene *scene,
       if (fabsf(M_PI_2_F - theta_e) < 1e-6f) {
         theta_e = M_PI_2_F;
       }
-      else {
+      else if (len_w > 0.0f) {
         theta_e = fast_atanf(fast_tanf(theta_e) * fmaxf(len_u, len_v) / len_w);
+      }
+      else {
+        theta_e = M_PI_2_F;
+        strength = zero_float3();
       }
       measure.bcone.theta_e = theta_e;
     }
@@ -217,6 +319,9 @@ LightTreeEmitter::LightTreeEmitter(Scene *scene,
       strength *= static_cast<const BackgroundLight *>(lamp)->get_average_radiance() * M_PI_F;
     }
     else if (lamp->is_sun_light()) {
+      if (object->light_motion && is_zero(measure.bcone.axis)) {
+        measure.bcone.axis = object->light_motion->sun_direction;
+      }
       measure.bcone.theta_o = 0;
       measure.bcone.theta_e = 0.5f * static_cast<const SunLight *>(lamp)->get_angle();
     }
@@ -237,6 +342,13 @@ LightTreeEmitter::LightTreeEmitter(Scene *scene,
     /* Use absolute value of energy so lights with negative strength are properly supported in the
      * light tree. */
     measure.energy = average(fabs(strength));
+
+    if (object->light_motion && object->light_motion->dynamic &&
+        !light_tree_motion_measure(object, measure, centroid))
+    {
+      /* The constructor's caller reports this before building/uploading the tree. */
+      measure.energy = -1.0f;
+    }
 
     light_set_membership = object->get_light_set_membership();
   }
@@ -299,7 +411,7 @@ LightTree::LightTree(Scene *scene,
     if (object->get_geometry()->is_light()) {
       /* Regular lights. */
       Light *light = static_cast<Light *>(object->get_geometry());
-      if (light->is_enabled) {
+      if (light_is_enabled(object)) {
         if (light->is_distant_light()) {
           distant_lights_.emplace_back(scene, ~device_light_index, object->index);
         }
@@ -308,6 +420,16 @@ LightTree::LightTree(Scene *scene,
         }
 
         device_light_index++;
+        const LightTreeMeasure &measure = light->is_distant_light() ?
+                                              distant_lights_.back().measure :
+                                              local_lights_.back().measure;
+        if (measure.has_motion &&
+            (measure.energy < 0 || !isfinite_safe(measure.energy) ||
+             (!light->is_distant_light() && !isfinite_safe(measure.bbox.size()))))
+        {
+          progress_.set_error("Light motion tree bounds exceed the supported finite range");
+          return;
+        }
       }
     }
     else {
@@ -329,6 +451,7 @@ LightTree::LightTree(Scene *scene,
       }
     }
   }
+  assert(device_light_index == kintegrator->num_lights);
 }
 
 LightTreeNode *LightTree::build(Scene *scene, DeviceScene *dscene)

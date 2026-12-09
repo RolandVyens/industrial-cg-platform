@@ -42,9 +42,23 @@ KERNEL_STRUCT_MEMBER(background, int, use_mis)
 KERNEL_STRUCT_MEMBER(background, int, lightgroup)
 /* Object Index. */
 KERNEL_STRUCT_MEMBER(background, int, object_index)
-/* Padding. */
 KERNEL_STRUCT_MEMBER(background, int, pad1)
+KERNEL_STRUCT_MEMBER(background, int, pad2)
 KERNEL_STRUCT_END(KernelBackground)
+
+/* World-only Atmosphere Volume parameters. Keep the sampling budget typed. */
+KERNEL_STRUCT_BEGIN(KernelAtmosphereVolume, atmosphere_volume)
+KERNEL_STRUCT_MEMBER(atmosphere_volume, float4, color)
+KERNEL_STRUCT_MEMBER(atmosphere_volume, float4, attenuation_color)
+KERNEL_STRUCT_MEMBER(atmosphere_volume, float, density)
+KERNEL_STRUCT_MEMBER(atmosphere_volume, float, attenuation)
+KERNEL_STRUCT_MEMBER(atmosphere_volume, float, anisotropy)
+KERNEL_STRUCT_MEMBER(atmosphere_volume, float, camera_visibility)
+KERNEL_STRUCT_MEMBER(atmosphere_volume, int, enabled)
+KERNEL_STRUCT_MEMBER(atmosphere_volume, int, samples_per_light)
+KERNEL_STRUCT_MEMBER(atmosphere_volume, int, density_program_shader)
+KERNEL_STRUCT_MEMBER(atmosphere_volume, int, color_program_shader)
+KERNEL_STRUCT_END(KernelAtmosphereVolume)
 
 /* BVH: own BVH2 if no native device acceleration struct used. */
 
@@ -109,6 +123,7 @@ KERNEL_STRUCT_MEMBER(film, int, pass_volume_transmit)
 KERNEL_STRUCT_MEMBER(film, int, pass_volume_transmit_denoised)
 KERNEL_STRUCT_MEMBER(film, int, pass_volume_majorant)
 KERNEL_STRUCT_MEMBER(film, int, pass_volume_majorant_sample_count)
+KERNEL_STRUCT_MEMBER(film, int, pass_atmosphere)
 KERNEL_STRUCT_MEMBER(film, int, pass_emission)
 KERNEL_STRUCT_MEMBER(film, int, pass_background)
 KERNEL_STRUCT_MEMBER(film, int, pass_ao)
@@ -258,7 +273,8 @@ KERNEL_STRUCT_MEMBER(integrator, int, use_surface_guiding)
 KERNEL_STRUCT_MEMBER(integrator, int, use_volume_guiding)
 KERNEL_STRUCT_MEMBER(integrator, int, use_guiding_direct_light)
 KERNEL_STRUCT_MEMBER(integrator, int, use_guiding_mis_weights)
-KERNEL_STRUCT_MEMBER(integrator, int, pad1)
+/* Scene-wide Atmosphere bounds lookup; zero selects linear traversal. */
+KERNEL_STRUCT_MEMBER(integrator, int, atmosphere_bounds_offset)
 
 KERNEL_STRUCT_MEMBER(integrator, float2, pixel_jitter)
 KERNEL_STRUCT_END(KernelIntegrator)

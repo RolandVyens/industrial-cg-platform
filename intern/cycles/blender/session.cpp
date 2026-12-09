@@ -742,8 +742,6 @@ void BlenderSession::render(blender::Depsgraph &b_depsgraph_)
                     height,
                     session_params.denoise_device);
 
-
-
     /* At the moment we only free if we are not doing multi-view
      * (or if we are rendering the last view). See #58142/D4239 for discussion.
      */
@@ -815,6 +813,18 @@ void BlenderSession::render(blender::Depsgraph &b_depsgraph_)
         const bool needs_rgb = std::any_of(frozen.begin(), frozen.end(), [](const auto &consumer) {
           return !consumer.config.alpha_only;
         });
+        const Background &world = *scene->background;
+        const float3 attenuation_color = world.get_atmosphere_attenuation_color();
+        const bool atmosphere_has_extinction =
+            world.get_atmosphere_density() > 0.0f ||
+            (world.get_atmosphere_attenuation() > 0.0f && reduce_min(attenuation_color) < 1.0f) ||
+            world.get_atmosphere_density_program();
+        if (needs_rgb && key.simple_mode && world.get_atmosphere_enabled() &&
+            world.get_atmosphere_camera_visibility() > 0.0f && atmosphere_has_extinction)
+        {
+          key.simple_mode = false;
+          std::fprintf(stderr, "Atmosphere Volume uses Physical capture for Deep RGBA.\n");
+        }
         const uint32_t policy = !needs_rgb ? 1u : key.simple_mode ? 2u : 3u;
         key.policy_revision = (uint64_t(DEEP_BOUNDED_SCHEMA) << 32) | policy;
         vector<uint32_t, DeepBudgetAllocator<uint32_t>> consumers{

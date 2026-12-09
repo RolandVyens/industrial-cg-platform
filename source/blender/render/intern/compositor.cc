@@ -883,7 +883,11 @@ class Context : public compositor::Context {
       this->write_viewer(output_result);
     }
 
-    if (this->render_context() && scene_has_live_compositor_output(input_data_.scene)) {
+    const bool needs_preview_output = flag_is_set(
+        this->needed_side_effect_output_types(), compositor::SideEffectOutputTypes::PreviewOutput);
+    if ((this->render_context() && scene_has_live_compositor_output(input_data_.scene)) ||
+        needs_preview_output)
+    {
       this->write_output(output_result);
     }
 

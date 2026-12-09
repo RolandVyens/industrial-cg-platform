@@ -50,6 +50,24 @@ ccl_device_inline Transform object_fetch_motion_pass_transform(KernelGlobals kg,
   return kernel_data_fetch(object_motion_pass, offset);
 }
 
+/* Match the acceleration structure actually used by shared GPU kernels. */
+ccl_device_inline bool motion_use_linear_quaternion()
+{
+#if defined(__KERNEL_OPTIX__) || defined(__KERNEL_METALRT__) || defined(__KERNEL_HIPRT__)
+  return true;
+#elif defined(__KERNEL_CUDA__)
+  return (kernel_data.bvh.bvh_layout &
+          (BVH_LAYOUT_OPTIX | BVH_LAYOUT_MULTI_OPTIX | BVH_LAYOUT_MULTI_OPTIX_EMBREE)) != 0;
+#elif defined(__KERNEL_METAL__)
+  return (kernel_data.bvh.bvh_layout &
+          (BVH_LAYOUT_METAL | BVH_LAYOUT_MULTI_METAL | BVH_LAYOUT_MULTI_METAL_EMBREE)) != 0;
+#elif defined(__KERNEL_GPU_RAYTRACING__)
+  return true;
+#else
+  return false;
+#endif
+}
+
 /* Motion blurred object transformations */
 
 #ifdef __OBJECT_MOTION__
@@ -62,7 +80,8 @@ ccl_device_inline Transform object_fetch_transform_motion(KernelGlobals kg,
   const int num_steps = kernel_data_fetch(objects, object).num_tfm_steps;
 
   Transform tfm;
-  transform_motion_array_interpolate(&tfm, motion, num_steps, time);
+  transform_motion_array_interpolate(
+      &tfm, motion, num_steps, time, motion_use_linear_quaternion());
 
   return tfm;
 }

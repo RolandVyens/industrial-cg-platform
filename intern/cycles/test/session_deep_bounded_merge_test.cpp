@@ -787,6 +787,41 @@ TEST(DeepBoundedMerge, RGBOrderedQueryKeepsCoincidentKindsAndFarDistanceTies)
   }
 }
 
+TEST(DeepBoundedMerge, AtmospherePressureKeepsExtinctionContinuous)
+{
+  DeepBoundedRecord<true> input[2] = {};
+  static_cast<DeepBoundedRecord<false> &>(input[0]) = volume(2.0f, 0.0f);
+  input[0].shader = DEEP_BOUNDED_ATMOSPHERE_SHADER;
+  input[0].rgb[0] = 1.0f;
+  static_cast<DeepBoundedRecord<false> &>(input[1]) = volume(2.0f, 0.75f);
+  input[1].z_back = 6.0f;
+  input[1].object = DEEP_BOUNDED_NONSURFACE;
+  MergeOutput<true> output;
+  const DeepBoundedMergePolicy policy{0, 0, 0, 0, 0.001f};
+  ASSERT_EQ(deep_bounded_reduce_mature(input, 2u, output.planes(), 0, 1, 1, policy), 1u);
+  const auto merged = deep_bounded_load<true>(output.planes(), 0);
+  EXPECT_FLOAT_EQ(merged.z, 2.0f);
+  EXPECT_FLOAT_EQ(merged.z_back, 6.0f);
+  EXPECT_FLOAT_EQ(merged.alpha, 0.75f);
+  EXPECT_FLOAT_EQ(merged.rgb[0], 1.0f);
+}
+
+TEST(DeepBoundedMerge, AtmospherePressureKeepsNativeAbsorptionDepth)
+{
+  DeepBoundedRecord<true> input[2] = {};
+  static_cast<DeepBoundedRecord<false> &>(input[0]) = volume(2.0f, 0.0625f);
+  input[0].z_back = 4.0f;
+  input[0].object = DEEP_BOUNDED_NONSURFACE;
+  static_cast<DeepBoundedRecord<false> &>(input[1]) = volume(4.0f, 0.4375f);
+  MergeOutput<true> output;
+  const DeepBoundedMergePolicy policy{0, 0, 0, 0.001f};
+  ASSERT_EQ(deep_bounded_reduce_mature(input, 2u, output.planes(), 0, 1, 1, policy), 1u);
+  const auto merged = deep_bounded_load<true>(output.planes(), 0);
+  EXPECT_FLOAT_EQ(merged.z, 3.875f);
+  EXPECT_FLOAT_EQ(merged.z_back, merged.z);
+  EXPECT_FLOAT_EQ(merged.alpha, 0.5f);
+}
+
 }  // namespace
 
 namespace {
@@ -834,4 +869,87 @@ TEST(DeepBoundedMerge, FusedTotalPreservesPhysicalPartitions)
 {
   compare_fused_mature_total<true>();
 }
+
+TEST(DeepBoundedMerge, AtmosphereIsNotANativeFilmSource)
+{
+  MergeOutput<true> raw;
+  auto planes = raw.planes();
+  DeepBoundedRecord<true> fog{};
+  static_cast<DeepBoundedRecord<false> &>(fog) = volume(2.0f, 0.0f);
+  fog.shader = DEEP_BOUNDED_ATMOSPHERE_SHADER;
+  deep_bounded_store(planes, 0, fog);
+
+  EXPECT_EQ(deep_bounded_rgb_source_index_ordered(
+                planes, 0, 1, 1, DeepBoundedSourceKind::POINT, 2.0f, true),
+            UINT64_MAX);
+
+  auto surface = fog;
+  surface.object = 2u | DEEP_BOUNDED_ELIGIBLE;
+  surface.shader = 9;
+  deep_bounded_store(planes, 1, surface);
+  EXPECT_EQ(deep_bounded_rgb_source_index_ordered(
+                planes, 0, 1, 2, DeepBoundedSourceKind::POINT, 2.0f, true),
+            1u);
+}
+
+TEST(DeepBoundedMerge, RawPressureKeepsAnAtmosphereShadowDestination)
+{
+  MergeOutput<true> output;
+  std::array<DeepBoundedRecord<true>, DEEP_BOUNDED_K> input{};
+  const size_t fog_index = input.size() / 2;
+  for (size_t i = 0; i < input.size(); ++i) {
+    static_cast<DeepBoundedRecord<false> &>(input[i]) = volume(float(i + 1), 1.0f / 64.0f);
+    input[i].object = uint32_t(i) | DEEP_BOUNDED_ELIGIBLE;
+  }
+  input[fog_index].object = DEEP_BOUNDED_NONSURFACE | DEEP_BOUNDED_ELIGIBLE;
+  input[fog_index].shader = DEEP_BOUNDED_ATMOSPHERE_SHADER;
+  input[fog_index].normal = DEEP_BOUNDED_ATMOSPHERE_RAW_ANCHOR;
+  input[fog_index].alpha = 0.0f;
+
+  uint32_t status = 0;
+  const auto count = deep_bounded_reduce(input.data(),
+                                         uint32_t(input.size()),
+                                         output.planes(),
+                                         0,
+                                         1,
+                                         DEEP_BOUNDED_K - 1,
+                                         {},
+                                         false,
+                                         address(&status));
+  EXPECT_EQ(status, 0u);
+  ASSERT_LE(count, DEEP_BOUNDED_K - 1);
+  unsigned anchors = 0;
+  for (uint32_t i = 0; i < count; ++i) {
+    const auto result = deep_bounded_load<true>(output.planes(), i);
+    if (deep_bounded_atmosphere_source(result)) {
+      EXPECT_EQ(result.normal, DEEP_BOUNDED_ATMOSPHERE_RAW_ANCHOR);
+      EXPECT_FLOAT_EQ(result.z, input[fog_index].z);
+      EXPECT_FLOAT_EQ(result.z_back, input[fog_index].z_back);
+      ++anchors;
+    }
+  }
+  EXPECT_EQ(anchors, 1u);
+}
+
+TEST(DeepBoundedMerge, AtmosphereOrdinaryMergePreservesColourAndDepth)
+{
+  DeepBoundedRecord<true> a{}, b{};
+  static_cast<DeepBoundedRecord<false> &>(a) = volume(2.0f, 0.0f);
+  static_cast<DeepBoundedRecord<false> &>(b) = volume(2.25f, 0.0f);
+  a.shader = b.shader = DEEP_BOUNDED_ATMOSPHERE_SHADER;
+  a.rgb[0] = 2.0f;
+  b.rgb[2] = 1.0f;
+  const DeepBoundedMergePolicy policy{0.0f, 0.3f, 0.01f, 0.01f, 0.001f};
+  EXPECT_FALSE(deep_bounded_ordinary(a, b, policy, 1.0f, true));
+  b.rgb[2] = 0.0f;
+  b.rgb[0] = 1.0f;
+  ASSERT_TRUE(deep_bounded_ordinary(a, b, policy, 1.0f, true));
+  DeepBoundedGroup<true, true> group(a, true);
+  group.append(b);
+  const auto merged = group.finish();
+  EXPECT_NEAR(merged.z, (2.0f * 2.0f + 2.25f) / 3.0f, 1e-6f);
+  EXPECT_FLOAT_EQ(merged.rgb[0], 3.0f);
+  EXPECT_FLOAT_EQ(merged.alpha, 0.0f);
+}
+
 }  // namespace

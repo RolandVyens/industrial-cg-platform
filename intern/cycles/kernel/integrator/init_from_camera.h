@@ -79,8 +79,11 @@ ccl_device_inline void deep_camera_capture_projection(KernelGlobals kg,
     return;
   Transform matrix = kernel_data.cam.cameratoworld;
   if (kernel_data.cam.num_motion_steps)
-    transform_motion_array_interpolate(&matrix, kernel_data_array(camera_motion),
-                                       kernel_data.cam.num_motion_steps, ray->time);
+    transform_motion_array_interpolate(&matrix,
+                                       kernel_data_array(camera_motion),
+                                       kernel_data.cam.num_motion_steps,
+                                       ray->time,
+                                       motion_use_linear_quaternion());
   const Transform depth = kernel_data.cam.worldtocamera;
   const float dz = transform_direction(&depth, ray->D).z;
   if (!(dz > 0)) return;
@@ -447,9 +450,6 @@ ccl_device_inline Spectrum integrate_camera_sample(KernelGlobals kg,
   return camera_sample(kg, x, y, rand_filter, rand_time, rand_lens, ray, r_cache_miss, deep_raster);
 }
 
-/* Return false to indicate that this pixel is finished.
- * Used by CPU implementation to not attempt to sample pixel for multiple samples once its known
- * that the pixel did converge. */
 ccl_device bool integrator_init_from_camera(KernelGlobals kg,
                                             IntegratorState state,
                                             const ccl_global KernelWorkTile *ccl_restrict tile,
@@ -569,22 +569,24 @@ ccl_device bool integrator_init_from_camera(KernelGlobals kg,
   /* Write camera ray to state. */
   integrator_state_write_ray(state, &ray);
 
+  /* (Re-)initialize path state for path integration. */
+  path_state_init_integrator(kg, state, sample, rng_pixel, T);
+
+  /* Check for the volume feature should not strictly be needed, but is safer in case
+   * there is a bug updating cam.is_inside_volume when a volume is removed. */
+  const bool is_inside_volume = kernel_data.cam.is_inside_volume &&
+                                (kernel_data.kernel_features & KERNEL_FEATURE_VOLUME);
+
   if (tile == nullptr) {
-    /* Re-initialize path state for path integration. */
-    path_state_init_integrator(kg, state, sample, rng_pixel, T);
     integrator_path_next(state,
                          DEVICE_KERNEL_INTEGRATOR_INIT_FROM_CAMERA,
-                         kernel_data.cam.is_inside_volume ?
-                             DEVICE_KERNEL_INTEGRATOR_INTERSECT_VOLUME_STACK :
-                             DEVICE_KERNEL_INTEGRATOR_INTERSECT_CLOSEST);
+                         is_inside_volume ? DEVICE_KERNEL_INTEGRATOR_INTERSECT_VOLUME_STACK :
+                                            DEVICE_KERNEL_INTEGRATOR_INTERSECT_CLOSEST);
   }
   else {
-    /* Initialize path state for path integration. */
-    path_state_init_integrator(kg, state, sample, rng_pixel, T);
-
     /* Continue with intersect_closest kernel, optionally initializing volume
      * stack before that if the camera may be inside a volume. */
-    if (kernel_data.cam.is_inside_volume) {
+    if (is_inside_volume) {
       integrator_path_init(state, DEVICE_KERNEL_INTEGRATOR_INTERSECT_VOLUME_STACK);
     }
     else {

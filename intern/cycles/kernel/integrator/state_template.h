@@ -73,6 +73,12 @@ KERNEL_STRUCT_MEMBER(path,
                      KERNEL_FEATURE_PATH_TRACING)
 /* Throughput. */
 KERNEL_STRUCT_MEMBER(path, PackedSpectrum, throughput, KERNEL_FEATURE_PATH_TRACING)
+/* Accumulated camera-fog optical depth, needed only for partial Camera visibility. */
+#ifdef KERNEL_STRUCT_MEMBER_RUNTIME_ATMOSPHERE_CAMERA
+KERNEL_STRUCT_MEMBER_RUNTIME_ATMOSPHERE_CAMERA(path, packed_float3, atmosphere_optical_depth)
+#else
+KERNEL_STRUCT_MEMBER(path, packed_float3, atmosphere_optical_depth, KERNEL_FEATURE_PATH_TRACING)
+#endif
 /* Factor to multiple with throughput to get remove any guiding PDFS.
  * Such throughput without guiding PDFS is used for Russian roulette termination. */
 KERNEL_STRUCT_MEMBER(path, float, unguided_throughput, KERNEL_FEATURE_PATH_GUIDING)

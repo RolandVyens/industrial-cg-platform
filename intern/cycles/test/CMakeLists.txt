@@ -32,6 +32,8 @@ set(SRC
   integrator_deep_bounded_cpu_test.cpp
   device_deep_launch_test.cpp
   integrator_adaptive_sampling_test.cpp
+  integrator_atmosphere_sun_test.cpp
+  integrator_atmosphere_sun_deep_test.cpp
   integrator_deep_camera_receipt_test.cpp
   integrator_render_scheduler_test.cpp
   integrator_tile_test.cpp
@@ -39,6 +41,7 @@ set(SRC
   optix_cache_policy_test.cpp
   render_graph_finalize_test.cpp
   scene_lightgroup_pass_test.cpp
+  scene_camera_shutter_test.cpp
   scene_shadow_color_test.cpp
   scene_volume_emission_test.cpp
   session_deep_bounded_merge_test.cpp
@@ -69,9 +72,11 @@ set(SRC
   util_path_test.cpp
   util_simd_test.cpp
   util_string_test.cpp
+  util_task_limiter_test.cpp
   util_task_test.cpp
   util_time_test.cpp
   util_transform_test.cpp
+  light_motion_test.cpp
   util_types_base_test.cpp
   util_types_spherical_harmonics_test.cpp
 )

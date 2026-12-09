@@ -67,6 +67,7 @@ const NodeEnum *Pass::get_type_enum()
     pass_type_enum.insert("volume_indirect", PASS_VOLUME_INDIRECT);
     pass_type_enum.insert("volume_scatter", PASS_VOLUME_SCATTER);
     pass_type_enum.insert("volume_transmit", PASS_VOLUME_TRANSMIT);
+    pass_type_enum.insert("atmosphere", PASS_ATMOSPHERE);
 
     /* Data passes. */
     pass_type_enum.insert("depth", PASS_DEPTH);
@@ -285,6 +286,10 @@ PassInfo Pass::get_info(const PassType type,
     case PASS_VOLUME_DIRECT:
     case PASS_VOLUME_INDIRECT:
       pass_info.num_components = 3;
+      pass_info.use_exposure = true;
+      break;
+    case PASS_ATMOSPHERE:
+      pass_info.num_components = 4;
       pass_info.use_exposure = true;
       break;
     case PASS_VOLUME_SCATTER:
