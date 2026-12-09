@@ -133,7 +133,7 @@ TEST(AtmosphereSunDeep, mixed_native_intervals_keep_medium_identity_and_rgb_sour
   native.object = DEEP_BOUNDED_NONSURFACE | DEEP_BOUNDED_ELIGIBLE;
   native.rgb[0] = .2f;
   ASSERT_TRUE(deep_bounded_append(
-      f.kg.get(), &f.state, DeepBoundedSourceKind::VOLUME, native, native.z_back, false));
+      f.kg.get(), &f.state, DeepBoundedSourceKind::VOLUME, native, false));
   ASSERT_GT(atmosphere_deep_capture_segment(
                 f.kg.get(), &f.state, 8, make_float3(.1f), one_float3(), nullptr, 3),
             0.0f);
