@@ -122,6 +122,41 @@ TEST(AtmosphereSunDeep, endpoints_and_interior_keep_exactly_one_rgb_anchor)
   }
 }
 
+TEST(AtmosphereSunDeep, mixed_native_intervals_keep_medium_identity_and_rgb_source)
+{
+  AtmosphereDeepFixture f;
+  f.kg->data.kernel_features |= KERNEL_FEATURE_VOLUME;
+  DeepCaptureRecord native = {};
+  native.z = 1;
+  native.z_back = 9;
+  native.alpha = -expm1f(-.05f * 8);
+  native.object = DEEP_BOUNDED_NONSURFACE | DEEP_BOUNDED_ELIGIBLE;
+  native.rgb[0] = .2f;
+  ASSERT_TRUE(deep_bounded_append(
+      f.kg.get(), &f.state, DeepBoundedSourceKind::VOLUME, native, native.z_back, false));
+  ASSERT_GT(atmosphere_deep_capture_segment(
+                f.kg.get(), &f.state, 8, make_float3(.1f), one_float3(), nullptr, 3),
+            0.0f);
+  const uint32_t count = f.header & DEEP_BOUNDED_COUNT_MASK;
+  uint32_t intervals = 0;
+  float transmission = 1;
+  for (uint32_t i = 0; i < count; ++i) {
+    transmission *= 1 - f.rgba[i].a;
+    if (f.back[i] > f.z[i]) {
+      ++intervals;
+      EXPECT_EQ(f.shader[i], DEEP_BOUNDED_ATMOSPHERE_NATIVE_SHADER);
+    }
+  }
+  EXPECT_EQ(intervals, 2u);
+  EXPECT_NEAR(transmission, expf(-.15f * 8), 1e-6f);
+  const uint64_t source = deep_bounded_rgb_source_index(
+      f.binding.raw, 0, 1, count, DeepBoundedSourceKind::VOLUME, 9);
+  ASSERT_LT(source, count);
+  EXPECT_EQ(f.shader[source], DEEP_BOUNDED_ATMOSPHERE_NATIVE_SHADER);
+  EXPECT_GT(f.rgba[source].r, 0);
+  EXPECT_EQ(f.status, 0u);
+}
+
 TEST(AtmosphereSunDeep, absent_scatter_does_not_create_point)
 {
   AtmosphereDeepFixture f;
