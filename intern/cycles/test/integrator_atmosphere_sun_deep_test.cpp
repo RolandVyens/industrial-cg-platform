@@ -145,7 +145,7 @@ TEST(AtmosphereSunDeep, terminal_scatter_precedes_surface_at_same_depth)
   surface.object = 0;
   surface.shader = 123;
   ASSERT_TRUE(
-      deep_bounded_append(f.kg.get(), &f.state, DeepBoundedSourceKind::POINT, surface, 9, false));
+      deep_bounded_append(f.kg.get(), &f.state, DeepBoundedSourceKind::POINT, surface, false));
   int scatter_index = -1, surface_index = -1;
   for (uint32_t i = 0; i < (f.header & DEEP_BOUNDED_COUNT_MASK); ++i) {
     if (f.shader[i] == DEEP_BOUNDED_ATMOSPHERE_SHADER)

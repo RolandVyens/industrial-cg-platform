@@ -1457,7 +1457,7 @@ bool PathTraceWorkGPU::finish_native_capture(bool complete)
     if (const char *verify = std::getenv("CYCLES_EXPERIMENTAL_DEEP_FRAME_VERIFY_PAYLOAD")) {
       if (std::strcmp(verify, "1") == 0)
         std::fprintf(stderr,
-                     "DEEP_FRAME_CAMERA_RETRY domain=%llu cameras=%u retried=%zu\n",
+                     "DEEP_FRAME_CAMERA_RETRY domain=%llu cameras=%zu retried=%zu\n",
                      static_cast<unsigned long long>(batch.domain.id),
                      camera_count,
                      retried_cameras);
