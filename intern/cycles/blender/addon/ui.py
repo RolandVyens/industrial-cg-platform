@@ -1180,7 +1180,7 @@ class CYCLES_RENDER_PT_passes_light(CyclesButtonsPanel, Panel):
             col.prop(cycles_view_layer, "use_pass_volume_transmit", text="Transmit")
             col.prop(cycles_view_layer, "use_pass_volume_majorant", text="Majorant")
 
-        col = layout.column(heading="Atmosphere", align=True)
+        col = layout.column(align=True)
         col.prop(cycles_view_layer, "use_pass_atmosphere", text="Atmosphere")
 
         col = layout.column(heading="Other", align=True)
@@ -1438,7 +1438,10 @@ class CYCLES_OBJECT_PT_motion_blur(CyclesButtonsPanel, Panel):
         rd = context.scene.render
         # scene = context.scene
 
-        layout.active = rd.use_motion_blur
+        layout.active = rd.use_motion_blur and not (
+            context.object.type == 'LIGHT' and context.object.data.type == 'AREA' and
+            context.object.data.cycles.is_portal
+        )
 
         ob = context.object
         cob = ob.cycles
@@ -1455,7 +1458,9 @@ class CYCLES_OBJECT_PT_motion_blur(CyclesButtonsPanel, Panel):
         ob = context.object
         cob = ob.cycles
 
-        layout.active = (rd.use_motion_blur and cob.use_motion_blur)
+        layout.active = (rd.use_motion_blur and cob.use_motion_blur) and not (
+            ob.type == 'LIGHT' and ob.data.type == 'AREA' and ob.data.cycles.is_portal
+        )
 
         col = layout.column()
         col.prop(cob, "motion_steps", text="Steps")

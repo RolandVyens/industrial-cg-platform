@@ -1281,7 +1281,8 @@ class CyclesRenderSettings(bpy.types.PropertyGroup):
     )
     deep_tile_budget_mb: IntProperty(
         name="Deep Tile Budget",
-        description="Working memory budget for Deep tile processing on the rendering device",
+        description="Working memory budget for Deep processing on the rendering device, in MiB. "
+                    "Zero removes this quota limit; host memory and available device memory still apply",
         default=1024,
         min=0,
         max=65536,
@@ -1640,7 +1641,8 @@ class CyclesObjectSettings(bpy.types.PropertyGroup):
 
     motion_steps: IntProperty(
         name="Motion Steps",
-        description="Control accuracy of motion blur, more steps gives more memory usage (actual number of steps is 2^(steps - 1))",
+        description="Control accuracy of motion blur, more steps gives more memory usage "
+                    "(actual number of steps is 2^steps + 1, up to 129)",
         min=1,
         max=7,
         default=1,

@@ -436,6 +436,12 @@ ccl_device_noinline void atmosphere_volume_enqueue_delivery_scatter(
       float camera_distance = -1.0f;
 #  if __DEEP_BOUNDED_POLICY__ == 3
       camera_distance = selected.camera_distance;
+#  elif __DEEP_BOUNDED_POLICY__ == 2
+      if (!is_zero(scatter)) {
+        /* Identify an existing interval, not a new Simple scattering point.
+         * Reuse P so scalar GPU candidates do not gain another stored field. */
+        camera_distance = clamp(dot(selected.P - ctx.ray_P, ctx.ray_D), 0.0f, segment_length);
+      }
 #  endif
       deep_anchor = atmosphere_deep_capture_segment(kg,
                                                     state,
