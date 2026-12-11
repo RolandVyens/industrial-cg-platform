@@ -225,21 +225,10 @@ static_assert(AtmosphereVolumeLightSampleContract::minimum ==
               blender::NODE_ATMOSPHERE_VOLUME_SAMPLES_PER_LIGHT_MIN);
 static_assert(AtmosphereVolumeLightSampleContract::maximum ==
               blender::NODE_ATMOSPHERE_VOLUME_SAMPLES_PER_LIGHT_MAX);
-static_assert(AtmosphereVolumeErrorToleranceContract::default_value ==
-              blender::NODE_ATMOSPHERE_VOLUME_ERROR_TOLERANCE_DEFAULT);
-static_assert(AtmosphereVolumeErrorToleranceContract::minimum ==
-              blender::NODE_ATMOSPHERE_VOLUME_ERROR_TOLERANCE_MIN);
-static_assert(AtmosphereVolumeErrorToleranceContract::maximum ==
-              blender::NODE_ATMOSPHERE_VOLUME_ERROR_TOLERANCE_MAX);
 
 static float clamp_atmosphere_value(const float value,
                                     const float min_value,
                                     const float max_value)
-{
-  return (value < min_value) ? min_value : ((value > max_value) ? max_value : value);
-}
-
-static int clamp_atmosphere_value(const int value, const int min_value, const int max_value)
 {
   return (value < min_value) ? min_value : ((value > max_value) ? max_value : value);
 }
@@ -416,29 +405,6 @@ static std::optional<float> atmosphere_node_input_float_constant(const blender::
   return default_value.value;
 }
 
-static std::optional<int> atmosphere_node_input_int_constant(const blender::bNode &b_node,
-                                                             const string &name,
-                                                             string *error)
-{
-  using blender::operator""_ustr;
-
-  const blender::bNodeSocket *b_sock = b_node.input_by_identifier(blender::UString(name));
-  BLI_assert(b_sock && b_sock->type == blender::SOCK_INT);
-  if (atmosphere_link_is_valid(b_sock->link)) {
-    blender::bNode *from_node = b_sock->link->fromnode;
-    if (from_node && from_node->is_type("FunctionNodeInputInt"_ustr)) {
-      const auto &storage = *static_cast<const blender::NodeInputInt *>(from_node->storage);
-      return storage.integer;
-    }
-    *error = "input '" + name + "' from node '" +
-             string(from_node ? from_node->name : "<missing>") + "'";
-    return std::nullopt;
-  }
-
-  const auto &default_value = *b_sock->default_value_typed<blender::bNodeSocketValueInt>();
-  return default_value.value;
-}
-
 static std::optional<float3> atmosphere_node_input_color_constant(const blender::bNode &b_node,
                                                                   const string &name,
                                                                   string *error)
@@ -461,6 +427,46 @@ static std::optional<float3> atmosphere_node_input_color_constant(const blender:
   return make_float3(default_value.value[0], default_value.value[1], default_value.value[2]);
 }
 
+/* Apply only the native Mix closure equivalences on an already inlined tree.
+ * Both settings extraction and the private field exporter must select the same source. */
+static const blender::bNode *atmosphere_volume_source(const blender::bNodeSocket *input)
+{
+  using blender::operator""_ustr;
+  set<const blender::bNode *> visited;
+  while (input && atmosphere_link_is_valid(input->link)) {
+    const blender::bNode *node = input->link->fromnode;
+    if (!node || node->is_muted() || !visited.insert(node).second) {
+      return nullptr;
+    }
+    if (!node->is_type("ShaderNodeMixShader"_ustr)) {
+      return node->is_type("ShaderNodeAtmosphereVolume"_ustr) ? node : nullptr;
+    }
+    const blender::bNodeSocket *a = node->input_by_identifier("Shader"_ustr);
+    const blender::bNodeSocket *b = node->input_by_identifier("Shader_001"_ustr);
+    if (a && b && atmosphere_link_is_valid(a->link) && atmosphere_link_is_valid(b->link) &&
+        a->link->fromsock == b->link->fromsock)
+    {
+      input = a;
+      continue;
+    }
+    string error;
+    const std::optional<float> factor = atmosphere_node_input_float_constant(*node, "Fac", &error);
+    if (!factor) {
+      return nullptr;
+    }
+    if (*factor <= 0.0f) {
+      input = a;
+    }
+    else if (*factor >= 1.0f) {
+      input = b;
+    }
+    else {
+      return nullptr;
+    }
+  }
+  return nullptr;
+}
+
 static BlenderWorldAtmosphereVolume get_world_atmosphere_volume(blender::bNodeTree &b_ntree)
 {
   using blender::operator""_ustr;
@@ -477,10 +483,8 @@ static BlenderWorldAtmosphereVolume get_world_atmosphere_volume(blender::bNodeTr
     return settings;
   }
 
-  const blender::bNode *atmosphere_node = volume_input->link->fromnode;
-  if (!atmosphere_node || !atmosphere_node->is_type("ShaderNodeAtmosphereVolume"_ustr) ||
-      atmosphere_node->is_muted())
-  {
+  const blender::bNode *atmosphere_node = atmosphere_volume_source(volume_input);
+  if (!atmosphere_node) {
     return settings;
   }
 
@@ -504,23 +508,7 @@ static BlenderWorldAtmosphereVolume get_world_atmosphere_volume(blender::bNodeTr
                                            std::optional<float>(0.0f) :
                                            atmosphere_node_input_float_constant(
                                                *atmosphere_node, "Density", &program_error);
-  const std::optional<float3> attenuation_color = atmosphere_node_input_color_constant(
-      *atmosphere_node, "Attenuation Color", &program_error);
-  const std::optional<float> attenuation = atmosphere_node_input_float_constant(
-      *atmosphere_node, "Attenuation", &program_error);
-  const std::optional<float> anisotropy = atmosphere_node_input_float_constant(
-      *atmosphere_node, "Anisotropy", &program_error);
-  const std::optional<int> samples_per_light =
-      atmosphere_node->input_by_identifier("Samples per Light"_ustr) ?
-          atmosphere_node_input_int_constant(
-              *atmosphere_node, "Samples per Light", &program_error) :
-          std::optional<int>(AtmosphereVolumeLightSampleContract::default_value);
-  const std::optional<float> camera_visibility = atmosphere_node_input_float_constant(
-      *atmosphere_node, "Camera", &program_error);
-
-  if (!(color && density && attenuation_color && attenuation && anisotropy && samples_per_light &&
-        camera_visibility))
-  {
+  if (!(color && density)) {
     LOG_ERROR << "Unsupported Atmosphere Volume input graph: " << program_error;
     return settings;
   }
@@ -530,11 +518,18 @@ static BlenderWorldAtmosphereVolume get_world_atmosphere_volume(blender::bNodeTr
   settings.density_program = density_kind == AtmosphereProgramInputKind::PROGRAM;
   settings.color = clamp(*color, zero_float3(), one_float3());
   settings.density = max(*density, 0.0f);
-  settings.attenuation_color = clamp(*attenuation_color, zero_float3(), one_float3());
-  settings.attenuation = max(*attenuation, 0.0f);
-  settings.anisotropy = clamp_atmosphere_value(*anisotropy, -1.0f, 1.0f);
-  settings.samples_per_light = AtmosphereVolumeLightSampleContract::clamp(*samples_per_light);
-  settings.camera_visibility = clamp_atmosphere_value(*camera_visibility, 0.0f, 1.0f);
+  const auto &controls = *static_cast<const blender::NodeShaderAtmosphereVolume *>(
+      atmosphere_node->storage);
+  settings.attenuation_color = clamp(make_float3(controls.attenuation_color[0],
+                                                 controls.attenuation_color[1],
+                                                 controls.attenuation_color[2]),
+                                     zero_float3(),
+                                     one_float3());
+  settings.attenuation = max(controls.attenuation, 0.0f);
+  settings.anisotropy = clamp_atmosphere_value(controls.anisotropy, -1.0f, 1.0f);
+  settings.samples_per_light = AtmosphereVolumeLightSampleContract::clamp(
+      controls.samples_per_light);
+  settings.camera_visibility = clamp_atmosphere_value(controls.camera_visibility, 0.0f, 1.0f);
 
   return settings;
 }
@@ -1706,9 +1701,7 @@ static void add_nodes_inlined(Scene *scene,
   set<const blender::bNode *> program_nodes;
   if (atmosphere_program_target && output_node) {
     const blender::bNodeSocket *volume = output_node->input_by_identifier("Volume"_ustr);
-    const blender::bNode *atmosphere = (volume && atmosphere_link_is_valid(volume->link)) ?
-                                           volume->link->fromnode :
-                                           nullptr;
+    const blender::bNode *atmosphere = atmosphere_volume_source(volume);
     program_input = atmosphere ? atmosphere->input_by_identifier(blender::UString(
                                      atmosphere_program_target->input_identifier)) :
                                  nullptr;
@@ -2318,10 +2311,11 @@ void BlenderSync::sync_world(blender::Depsgraph &b_depsgraph,
 
   Shader *shader = scene->default_background;
 
-  if (world_recalc || update_all || b_world != world_map ||
-      viewport_parameters.shader_modified(new_viewport_parameters) ||
-      scene_attr_needs_recalc(shader, b_depsgraph) || (shader->has_time_dependency && update_time))
-  {
+  const bool update_world_graph = world_recalc || update_all || b_world != world_map ||
+                                  viewport_parameters.shader_modified(new_viewport_parameters) ||
+                                  scene_attr_needs_recalc(shader, b_depsgraph) ||
+                                  (shader->has_time_dependency && update_time);
+  if (update_world_graph) {
     unique_ptr<ShaderGraph> graph = make_unique<ShaderGraph>();
 
     /* create nodes */
@@ -2464,70 +2458,83 @@ void BlenderSync::sync_world(blender::Depsgraph &b_depsgraph,
   background->set_lightgroup(
       ustring((b_world && b_world->lightgroup) ? b_world->lightgroup->name : ""));
 
-  BlenderWorldAtmosphereVolume atmosphere_settings;
-  blender::bNodeTree *atmosphere_tree = nullptr;
-  if (new_viewport_parameters.use_scene_world && b_world && b_world->nodetree) {
-    using blender::operator""_ustr;
-    blender::bNodeTree &tree = *b_world->nodetree;
-    const blender::bNode *output = ntreeShaderOutputNode(&tree, blender::SHD_OUTPUT_CYCLES);
-    const blender::bNodeSocket *volume = output ? output->input_by_identifier("Volume"_ustr) :
-                                                  nullptr;
-    if (volume && atmosphere_link_is_valid(volume->link)) {
-      atmosphere_tree = create_inlined_shader_tree(tree);
-      atmosphere_settings = get_world_atmosphere_volume(*atmosphere_tree);
+  const auto program_needs_recalc = [&](Shader *program) {
+    return program && program->graph->output()->input("Surface")->link &&
+           (scene_attr_needs_recalc(program, b_depsgraph) ||
+            (program->has_time_dependency && update_time));
+  };
+  if (update_world_graph || program_needs_recalc(atmosphere_program.density) ||
+      program_needs_recalc(atmosphere_program.color))
+  {
+    BlenderWorldAtmosphereVolume atmosphere_settings;
+    blender::bNodeTree *atmosphere_tree = nullptr;
+    if (new_viewport_parameters.use_scene_world && b_world && b_world->nodetree) {
+      using blender::operator""_ustr;
+      blender::bNodeTree &tree = *b_world->nodetree;
+      const blender::bNode *output = ntreeShaderOutputNode(&tree, blender::SHD_OUTPUT_CYCLES);
+      const blender::bNodeSocket *volume = output ? output->input_by_identifier("Volume"_ustr) :
+                                                    nullptr;
+      if (volume && atmosphere_link_is_valid(volume->link)) {
+        atmosphere_tree = create_inlined_shader_tree(tree);
+        atmosphere_settings = get_world_atmosphere_volume(*atmosphere_tree);
+      }
     }
-  }
 
-  Shader *density_program = nullptr;
-  Shader *color_program = nullptr;
-  if (atmosphere_settings.enabled) {
-    if (atmosphere_settings.density_program) {
-      float3 density_constant = make_float3(atmosphere_settings.density);
-      density_program = sync_atmosphere_program_shader(scene,
-                                                       atmosphere_program.density,
+    Shader *density_program = nullptr;
+    Shader *color_program = nullptr;
+    if (atmosphere_settings.enabled) {
+      if (atmosphere_settings.density_program) {
+        float3 density_constant = make_float3(atmosphere_settings.density);
+        density_program = sync_atmosphere_program_shader(scene,
+                                                         atmosphere_program.density,
+                                                         *b_engine,
+                                                         *b_data,
+                                                         *b_scene,
+                                                         *atmosphere_tree,
+                                                         "Density",
+                                                         &density_constant);
+        if (!density_program) {
+          atmosphere_settings.density_program = false;
+          atmosphere_settings.density = max(density_constant.x, 0.0f);
+        }
+      }
+      if (atmosphere_settings.color_program) {
+        float3 color_constant = atmosphere_settings.color;
+        color_program = sync_atmosphere_program_shader(scene,
+                                                       atmosphere_program.color,
                                                        *b_engine,
                                                        *b_data,
                                                        *b_scene,
                                                        *atmosphere_tree,
-                                                       "Density",
-                                                       &density_constant);
-      if (!density_program) {
-        atmosphere_settings.density_program = false;
-        atmosphere_settings.density = max(density_constant.x, 0.0f);
+                                                       "Color",
+                                                       &color_constant);
+        if (!color_program) {
+          atmosphere_settings.color_program = false;
+          atmosphere_settings.color = clamp(color_constant, zero_float3(), one_float3());
+        }
       }
     }
-    if (atmosphere_settings.color_program) {
-      float3 color_constant = atmosphere_settings.color;
-      color_program = sync_atmosphere_program_shader(scene,
-                                                     atmosphere_program.color,
-                                                     *b_engine,
-                                                     *b_data,
-                                                     *b_scene,
-                                                     *atmosphere_tree,
-                                                     "Color",
-                                                     &color_constant);
-      if (!color_program) {
-        atmosphere_settings.color_program = false;
-        atmosphere_settings.color = clamp(color_constant, zero_float3(), one_float3());
-      }
+    if (atmosphere_tree) {
+      BKE_id_free(nullptr, &atmosphere_tree->id);
     }
-  }
-  if (atmosphere_tree) {
-    BKE_id_free(nullptr, &atmosphere_tree->id);
+
+    atmosphere_program.configured = atmosphere_settings.enabled;
+    background->set_atmosphere_color(atmosphere_settings.color);
+    background->set_atmosphere_density(atmosphere_settings.density);
+    background->set_atmosphere_attenuation_color(atmosphere_settings.attenuation_color);
+    background->set_atmosphere_attenuation(atmosphere_settings.attenuation);
+    background->set_atmosphere_anisotropy(atmosphere_settings.anisotropy);
+    background->set_atmosphere_samples_per_light(atmosphere_settings.samples_per_light);
+    background->set_atmosphere_camera_visibility(atmosphere_settings.camera_visibility);
+    background->set_atmosphere_density_program(density_program);
+    background->set_atmosphere_color_program(color_program);
+    release_inactive_atmosphere_program(scene, atmosphere_program.density, density_program);
+    release_inactive_atmosphere_program(scene, atmosphere_program.color, color_program);
   }
 
-  background->set_atmosphere_enabled(atmosphere_settings.enabled);
-  background->set_atmosphere_color(atmosphere_settings.color);
-  background->set_atmosphere_density(atmosphere_settings.density);
-  background->set_atmosphere_attenuation_color(atmosphere_settings.attenuation_color);
-  background->set_atmosphere_attenuation(atmosphere_settings.attenuation);
-  background->set_atmosphere_anisotropy(atmosphere_settings.anisotropy);
-  background->set_atmosphere_samples_per_light(atmosphere_settings.samples_per_light);
-  background->set_atmosphere_camera_visibility(atmosphere_settings.camera_visibility);
-  background->set_atmosphere_density_program(density_program);
-  background->set_atmosphere_color_program(color_program);
-  release_inactive_atmosphere_program(scene, atmosphere_program.density, density_program);
-  release_inactive_atmosphere_program(scene, atmosphere_program.color, color_program);
+  /* The Layer filter changes effective World use, not the saved Fog configuration/programs. */
+  background->set_atmosphere_enabled(atmosphere_program.configured &&
+                                     background->get_use_shader());
 
   background->tag_update(scene);
 }

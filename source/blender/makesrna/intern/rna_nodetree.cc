@@ -6497,6 +6497,47 @@ static void def_sh_tangent(BlenderRNA * /*brna*/, StructRNA *srna)
   RNA_def_struct_sdna_from(srna, "bNode", nullptr);
 }
 
+static void def_sh_atmosphere_volume(BlenderRNA * /*brna*/, StructRNA *srna)
+{
+  static const float white[3] = {1.0f, 1.0f, 1.0f};
+  RNA_def_struct_sdna_from(srna, "NodeShaderAtmosphereVolume", "storage");
+
+  PropertyRNA *prop = RNA_def_property(srna, "attenuation", PROP_FLOAT, PROP_NONE);
+  RNA_def_property_range(prop, 0.0f, FLT_MAX);
+  RNA_def_property_ui_range(prop, 0.0f, 1000.0f, 1.0f, 3);
+  RNA_def_property_ui_text(prop, "Attenuation", "Uniform extra absorption per unit distance");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
+
+  prop = RNA_def_property(srna, "attenuation_color", PROP_FLOAT, PROP_COLOR);
+  RNA_def_property_array(prop, 3);
+  RNA_def_property_range(prop, 0.0f, 1.0f);
+  RNA_def_property_float_array_default(prop, white);
+  RNA_def_property_ui_text(
+      prop, "Attenuation Color", "Uniform absorption tint; white adds no color absorption");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
+
+  prop = RNA_def_property(srna, "anisotropy", PROP_FLOAT, PROP_FACTOR);
+  RNA_def_property_range(prop, -1.0f, 1.0f);
+  RNA_def_property_ui_text(prop,
+                           "Anisotropy",
+                           "Uniform scattering directionality; zero is isotropic, positive is "
+                           "forward and negative is backward");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
+
+  prop = RNA_def_property(srna, "samples_per_light", PROP_INT, PROP_NONE);
+  RNA_def_property_range(prop, 1, 64);
+  RNA_def_property_int_default(prop, 8);
+  RNA_def_property_ui_text(
+      prop, "Samples per Light", "Atmosphere samples per contributing light and camera sample");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
+
+  prop = RNA_def_property(srna, "camera_visibility", PROP_FLOAT, PROP_FACTOR);
+  RNA_def_property_range(prop, 0.0f, 1.0f);
+  RNA_def_property_float_default(prop, 1.0f);
+  RNA_def_property_ui_text(prop, "Camera", "Camera-visible atmosphere contribution");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
+}
+
 static void def_sh_bevel(BlenderRNA * /*brna*/, StructRNA *srna)
 {
   PropertyRNA *prop;
@@ -10412,7 +10453,7 @@ static void rna_def_nodes(BlenderRNA *brna)
   define("ShaderNode", "ShaderNodeSeparateXYZ");
   define("ShaderNode", "ShaderNodeShaderToRGB");
   define("ShaderNode", "ShaderNodeSqueeze");
-  define("ShaderNode", "ShaderNodeAtmosphereVolume");
+  define("ShaderNode", "ShaderNodeAtmosphereVolume", def_sh_atmosphere_volume);
   define("ShaderNode", "ShaderNodeSubsurfaceScattering", def_sh_subsurface);
   define("ShaderNode", "ShaderNodeTangent", def_sh_tangent);
   define("ShaderNode", "ShaderNodeTexBrick", def_sh_tex_brick);

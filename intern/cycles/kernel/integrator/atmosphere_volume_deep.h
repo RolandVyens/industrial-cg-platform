@@ -39,7 +39,8 @@ ccl_device_inline bool atmosphere_deep_append_interval(KernelGlobals kg,
                                                        const float b,
                                                        const float transmission,
                                                        const ccl_private DeepCaptureRecord *native,
-                                                       const float native_fraction)
+                                                       const float native_fraction,
+                                                       const bool simple_source)
 {
   DeepCaptureRecord record = {};
   record.z = deep_bounded_ray_depth(kg, ray.P, ray.D, ray.tmin + a);
@@ -57,8 +58,15 @@ ccl_device_inline bool atmosphere_deep_append_interval(KernelGlobals kg,
     }
 #  endif
   }
+#  if __DEEP_BOUNDED_POLICY__ == 2
+  /* Simple's colour eligibility is not the signature of an unclaimed native volume. */
+  record.shader = native ? DEEP_BOUNDED_ATMOSPHERE_NATIVE_SHADER : DEEP_BOUNDED_ATMOSPHERE_SHADER;
+  if (simple_source) {
+    record.object |= DEEP_BOUNDED_ELIGIBLE;
+  }
+#  endif
   (void)native_fraction;
-  if (record.alpha == 0.0f && !native) {
+  if (record.alpha == 0.0f && !native && !simple_source) {
     return true;
   }
   return deep_bounded_append(
@@ -168,6 +176,19 @@ ccl_device_noinline float atmosphere_deep_capture_segment(
                                         expf(-native_depth * (a / segment_length)) *
                                             -expm1f(-native_interval_depth) / native_opacity :
                                         native_part;
+      bool simple_source = false;
+#  if __DEEP_BOUNDED_POLICY__ == 2
+      /* Retain a real interval for Simple's existing zero-coverage colour summary.
+       * A program can be zero everywhere; its mere existence is not extinction.
+       * Conversely, a real scatter candidate can lie between the optical samples. */
+      const bool has_extinction = (delta.x > 0.0f && medium.fog_weight.x > 0.0f) ||
+                                  (delta.y > 0.0f && medium.fog_weight.y > 0.0f) ||
+                                  (delta.z > 0.0f && medium.fog_weight.z > 0.0f);
+      const bool has_scatter = isfinite_safe(scatter_distance) && scatter_distance >= a &&
+                               scatter_distance <= segment_length &&
+                               (scatter_distance < b || b == segment_length);
+      simple_source = has_extinction || has_scatter;
+#  endif
       if (!atmosphere_deep_append_interval(kg,
                                            state,
                                            ray,
@@ -175,7 +196,8 @@ ccl_device_noinline float atmosphere_deep_capture_segment(
                                            b,
                                            conditional * expf(-native_interval_depth),
                                            overlaps_native ? &native : nullptr,
-                                           native_fraction))
+                                           native_fraction,
+                                           simple_source))
       {
         return 0.0f;
       }
