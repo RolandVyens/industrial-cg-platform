@@ -440,7 +440,10 @@ ccl_device_noinline void atmosphere_volume_enqueue_delivery_scatter(
       if (!is_zero(scatter)) {
         /* Identify an existing interval, not a new Simple scattering point.
          * Reuse P so scalar GPU candidates do not gain another stored field. */
-        camera_distance = clamp(dot(selected.P - ctx.ray_P, ctx.ray_D), 0.0f, segment_length);
+        const float projected_distance = dot(selected.P - ctx.ray_P, ctx.ray_D);
+        if (isfinite_safe(projected_distance)) {
+          camera_distance = clamp(projected_distance, 0.0f, segment_length);
+        }
       }
 #  endif
       deep_anchor = atmosphere_deep_capture_segment(kg,
