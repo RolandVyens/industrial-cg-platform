@@ -4,6 +4,8 @@
 
 #include "node_shader_util.hh"
 
+#include "node_util.hh"
+
 #include "NOD_shader.h"
 
 #include "UI_interface_layout.hh"
