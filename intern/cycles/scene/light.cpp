@@ -558,8 +558,7 @@ bool LightManager::prepare_motion(Scene *scene, Progress &progress, vector<float
     info.prepared = true;
     info.enabled = info.can_bsdf_hit = info.dynamic = false;
     info.offset = -1;
-    info.descriptor = (light->get_normalize() ? LIGHT_MOTION_NORMALIZE : 0) |
-                      (light->get_use_mis() ? LIGHT_MOTION_USE_MIS : 0);
+    info.descriptor = light->get_normalize() ? LIGHT_MOTION_NORMALIZE : 0;
     const bool use_motion = scene->need_motion() == Scene::MOTION_BLUR && info.steps > 1 &&
                             !light->is_portal_light();
     const bool transform = use_motion && object->use_motion();

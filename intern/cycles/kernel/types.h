@@ -1596,7 +1596,6 @@ struct KernelSunLight {
 enum LightMotionFlags {
   LIGHT_MOTION_KEYS_MASK = 255,
   LIGHT_MOTION_NORMALIZE = (1 << 8),
-  LIGHT_MOTION_USE_MIS = (1 << 9),
   LIGHT_MOTION_SPHERE = (1 << 10),
   LIGHT_MOTION_TRANSFORM = (1 << 11),
   LIGHT_MOTION_SHAPE = (1 << 12),
