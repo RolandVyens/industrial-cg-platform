@@ -42,6 +42,8 @@ class TaskPool;
 struct AtmosphereProgram {
   Shader *density = nullptr;
   Shader *color = nullptr;
+  /* Configuration validity is independent of the current View Layer's World filter. */
+  bool configured = false;
 };
 
 struct BlenderDeepOutputRequirements {

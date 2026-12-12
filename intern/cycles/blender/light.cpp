@@ -6,6 +6,7 @@
 
 #include "DNA_light_types.h"
 
+#include "BLI_memory_utils.hh"
 #include "DEG_depsgraph_query.hh"
 #include "DNA_world_types.h"
 #include "blender/sync.h"
@@ -90,8 +91,9 @@ void BlenderSync::sync_light_motion(blender::Depsgraph &b_depsgraph, const float
 
 void BlenderSync::finish_light_motion()
 {
+  namespace blenlib_detail = blender::blenlib_detail;
+  BLI_SCOPED_DEFER([&] { light_motion_capture.clear(); });
   if (progress.get_cancel()) {
-    light_motion_capture.clear();
     return;
   }
   for (const auto &[key, capture] : light_motion_capture) {
@@ -121,7 +123,6 @@ void BlenderSync::finish_light_motion()
       scene->light_manager->tag_update(scene, LightManager::LIGHT_MODIFIED);
     }
   }
-  light_motion_capture.clear();
 }
 
 void BlenderSync::sync_light(BObjectInfo &b_ob_info, Light *light)

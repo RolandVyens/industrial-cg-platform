@@ -2925,6 +2925,18 @@ struct NodeShaderOutputAOV {
   char name[/*MAX_NAME*/ 64] = "";
 };
 
+/** Uniform controls for world atmosphere; only Density and Color are shader inputs. */
+struct NodeShaderAtmosphereVolume {
+  DNA_DEFINE_CXX_METHODS(NodeShaderAtmosphereVolume)
+
+  float attenuation_color[3] = {1.0f, 1.0f, 1.0f};
+  float attenuation = 0.0f;
+  float anisotropy = 0.0f;
+  float camera_visibility = 1.0f;
+  int samples_per_light = 8;
+  char _pad[4] = {};
+};
+
 struct NodeSunBeams {
   DNA_DEFINE_CXX_METHODS(NodeSunBeams)
 

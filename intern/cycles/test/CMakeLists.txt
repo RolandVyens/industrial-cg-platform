@@ -34,6 +34,7 @@ set(SRC
   integrator_adaptive_sampling_test.cpp
   integrator_atmosphere_sun_test.cpp
   integrator_atmosphere_sun_deep_test.cpp
+    integrator_atmosphere_simple_deep_test.cpp
   integrator_deep_camera_receipt_test.cpp
   integrator_render_scheduler_test.cpp
   integrator_tile_test.cpp
