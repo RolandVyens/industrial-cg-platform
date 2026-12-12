@@ -2930,12 +2930,14 @@ void do_versions_after_linking_500(FileData *fd, Main *bmain)
     /* Atmosphere's uniform controls are node properties, not shader sockets.
      * Allocate before declarations remove the experimental sockets. */
     FOREACH_NODETREE_BEGIN (bmain, ntree, owner_id) {
+      bool restored_storage = false;
       for (bNode &node : ntree->nodes) {
         if (!STREQ(node.idname, "ShaderNodeAtmosphereVolume") || node.storage) {
           continue;
         }
         auto *data = MEM_new<NodeShaderAtmosphereVolume>(__func__);
         node.storage = data;
+        restored_storage = true;
         for (const bNodeSocket &socket : node.inputs) {
           if (!socket.default_value) {
             continue;
@@ -2962,6 +2964,11 @@ void do_versions_after_linking_500(FileData *fd, Main *bmain)
                 static_cast<const bNodeSocketValueInt *>(socket.default_value)->value;
           }
         }
+      }
+      if (restored_storage) {
+        /* Initial file reading marks initialized nodes with missing storage undefined.
+         * Rebind through the native path now that their storage has been restored. */
+        bke::node_tree_set_type(*ntree);
       }
     }
     FOREACH_NODETREE_END;
