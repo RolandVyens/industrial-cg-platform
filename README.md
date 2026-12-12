@@ -49,6 +49,11 @@ See release/text/readme.html for packaged end-user notes.
 Industrial CG Platform is the Blender VFX rendering branch for shot-based production work.
 The current public documentation is maintained on the CGWeave Industrial 3D site.
 
+The Windows 5.2.5 LTS and 5.3.1 releases also include:
+
+- **Environment Fog:** fast atmospheric scattering and absorption with Point, Spot, Area and Sun lights, procedural Density/Color inputs, lightgroup volume passes, and Alpha-only, Simple and Physical Deep EXR output on CPU and OptiX.
+- **Light Motion Blur:** shutter-time sampling for animated Point, Spot, Area and Sun lights, including supported light parameters and shader inputs. Motion Blur and Steps use Blender's existing object controls; Area portals are excluded.
+
 <table>
   <tr>
     <td width="180" align="center" valign="middle">
