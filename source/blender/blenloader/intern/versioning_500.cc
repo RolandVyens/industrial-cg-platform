@@ -2924,56 +2924,6 @@ void do_versions_after_linking_500(FileData *fd, Main *bmain)
     }
   }
 
-  if (!MAIN_VERSION_FILE_ATLEAST(bmain, 503, 32) ||
-      !DNA_struct_exists(fd->filesdna, "NodeShaderAtmosphereVolume"))
-  {
-    /* Atmosphere's uniform controls are node properties, not shader sockets.
-     * Allocate before declarations remove the experimental sockets. */
-    FOREACH_NODETREE_BEGIN (bmain, ntree, owner_id) {
-      bool restored_storage = false;
-      for (bNode &node : ntree->nodes) {
-        if (!STREQ(node.idname, "ShaderNodeAtmosphereVolume") || node.storage) {
-          continue;
-        }
-        auto *data = MEM_new<NodeShaderAtmosphereVolume>(__func__);
-        node.storage = data;
-        restored_storage = true;
-        for (const bNodeSocket &socket : node.inputs) {
-          if (!socket.default_value) {
-            continue;
-          }
-          if (socket.type == SOCK_FLOAT) {
-            const float value =
-                static_cast<const bNodeSocketValueFloat *>(socket.default_value)->value;
-            if (STREQ(socket.identifier, "Attenuation")) {
-              data->attenuation = value;
-            }
-            else if (STREQ(socket.identifier, "Anisotropy")) {
-              data->anisotropy = value;
-            }
-            else if (STREQ(socket.identifier, "Camera")) {
-              data->camera_visibility = value;
-            }
-          }
-          else if (socket.type == SOCK_RGBA && STREQ(socket.identifier, "Attenuation Color")) {
-            copy_v3_v3(data->attenuation_color,
-                       static_cast<const bNodeSocketValueRGBA *>(socket.default_value)->value);
-          }
-          else if (socket.type == SOCK_INT && STREQ(socket.identifier, "Samples per Light")) {
-            data->samples_per_light =
-                static_cast<const bNodeSocketValueInt *>(socket.default_value)->value;
-          }
-        }
-      }
-      if (restored_storage) {
-        /* Initial file reading marks initialized nodes with missing storage undefined.
-         * Rebind through the native path now that their storage has been restored. */
-        bke::node_tree_set_type(*ntree);
-      }
-    }
-    FOREACH_NODETREE_END;
-  }
-
   /**
    * Always bump subversion in BKE_blender_version.h when adding versioning
    * code here, and wrap it inside a MAIN_VERSION_FILE_ATLEAST check.
@@ -4554,6 +4504,49 @@ void blo_do_versions_500(FileData *fd, Library * /*lib*/, Main *bmain)
         /* Gradient Texture node did not clamp results for the Compositor CPU and geometry nodes.
          * The compositor is not versioned to unify it with GPU backend. */
         do_version_texture_gradient_clamp(node_tree);
+      }
+    }
+    FOREACH_NODETREE_END;
+  }
+
+  if (!MAIN_VERSION_FILE_ATLEAST(bmain, 503, 32) ||
+      !DNA_struct_exists(fd->filesdna, "NodeShaderAtmosphereVolume"))
+  {
+    /* Atmosphere's uniform controls are node properties, not shader sockets.
+     * Restore storage before lib-link sets node types and verifies static sockets. */
+    FOREACH_NODETREE_BEGIN (bmain, ntree, owner_id) {
+      for (bNode &node : ntree->nodes) {
+        if (!STREQ(node.idname, "ShaderNodeAtmosphereVolume") || node.storage) {
+          continue;
+        }
+        auto *data = MEM_new<NodeShaderAtmosphereVolume>(__func__);
+        node.storage = data;
+        for (const bNodeSocket &socket : node.inputs) {
+          if (!socket.default_value) {
+            continue;
+          }
+          if (socket.type == SOCK_FLOAT) {
+            const float value =
+                static_cast<const bNodeSocketValueFloat *>(socket.default_value)->value;
+            if (STREQ(socket.identifier, "Attenuation")) {
+              data->attenuation = value;
+            }
+            else if (STREQ(socket.identifier, "Anisotropy")) {
+              data->anisotropy = value;
+            }
+            else if (STREQ(socket.identifier, "Camera")) {
+              data->camera_visibility = value;
+            }
+          }
+          else if (socket.type == SOCK_RGBA && STREQ(socket.identifier, "Attenuation Color")) {
+            copy_v3_v3(data->attenuation_color,
+                       static_cast<const bNodeSocketValueRGBA *>(socket.default_value)->value);
+          }
+          else if (socket.type == SOCK_INT && STREQ(socket.identifier, "Samples per Light")) {
+            data->samples_per_light =
+                static_cast<const bNodeSocketValueInt *>(socket.default_value)->value;
+          }
+        }
       }
     }
     FOREACH_NODETREE_END;
