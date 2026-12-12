@@ -143,7 +143,7 @@ TEST(AtmosphereSimpleDeep, mixed_native_interval_cannot_be_taken_twice)
   native.alpha = .2f;
   native.object = DEEP_BOUNDED_NONSURFACE | DEEP_BOUNDED_ELIGIBLE;
   ASSERT_TRUE(deep_bounded_append(
-      f.kg.get(), &f.state, DeepBoundedSourceKind::VOLUME, native, native.z_back, false));
+      f.kg.get(), &f.state, DeepBoundedSourceKind::VOLUME, native, false));
   atmosphere_deep_capture_segment(
       f.kg.get(), &f.state, 8.0f, make_float3(.04f), one_float3(), nullptr);
   ASSERT_EQ(f.status, 0u);
