@@ -54,6 +54,8 @@ The Windows 5.2.5 LTS and 5.3.1 releases also include:
 - **Environment Fog:** fast atmospheric scattering and absorption with Point, Spot, Area and Sun lights, procedural Density/Color inputs, lightgroup volume passes, and Alpha-only, Simple and Physical Deep EXR output on CPU and OptiX.
 - **Light Motion Blur:** shutter-time sampling for animated Point, Spot, Area and Sun lights, including supported light parameters and shader inputs. Motion Blur and Steps use Blender's existing object controls; Area portals are excluded.
 
+The packages also include the optional **MCP (Industrial CG Platform)** bridge, disabled by default. Enable it in **Edit > Preferences > Add-ons** and follow the [ICP Blender MCP setup guide](https://github.com/RolandVyens/industrial-cg-platform-mcp#readme) to install and configure the external server.
+
 <table>
   <tr>
     <td width="180" align="center" valign="middle">

@@ -1,0 +1,19 @@
+schema_version = "1.0.0"
+
+id = "mcp"
+version = "1.0.0"
+name = "MCP (Industrial CG Platform)"
+tagline = "MCP bridge for Blender Industrial CG Platform"
+maintainer = "Industrial CG Platform (derived from Blender Lab)"
+type = "add-on"
+website = "https://github.com/RolandVyens/industrial-cg-platform-mcp"
+blender_version_min = "5.1.0"
+
+license = [
+  "SPDX:GPL-3.0-or-later",
+]
+
+tags = ["Development"]
+
+[permissions]
+network = "Runs a local TCP socket server for MCP client communication"
