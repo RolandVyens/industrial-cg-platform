@@ -1,0 +1,52 @@
+{
+  "wheels": [
+    {
+      "path": "release/extensions/system/blender_vfx_qt_runtime/wheels/blender_qt_stylesheet-0.0.3-py3-none-any.whl",
+      "sha256": "f89864645fb19af2e41c8895ff00ad042dd0e5c40923a5bdf176099d72769477",
+      "bytes": 45080,
+      "url": "https://files.pythonhosted.org/packages/ec/36/008533dc3738699f37a424ce33e8a6ffdcdc20a0a94877e41676bf0d917c/blender_qt_stylesheet-0.0.3-py3-none-any.whl"
+    },
+    {
+      "path": "release/extensions/system/blender_vfx_qt_runtime/wheels/bqt-2.2.0-py3-none-any.whl",
+      "sha256": "3f3ce2769daf73dc1484f4e760519b34bd790126eed773288f1250f74d864a5f",
+      "bytes": 29672,
+      "url": "https://files.pythonhosted.org/packages/f8/fb/6d72f243715dd974afb66f6a25a0a05a97f69ac4c866bf9c14d34ff281f7/bqt-2.2.0-py3-none-any.whl"
+    },
+    {
+      "path": "release/extensions/system/blender_vfx_qt_runtime/wheels/packaging-26.2-py3-none-any.whl",
+      "sha256": "5fc45236b9446107ff2415ce77c807cee2862cb6fac22b8a73826d0693b0980e",
+      "bytes": 100195,
+      "url": "https://files.pythonhosted.org/packages/df/b2/87e62e8c3e2f4b32e5fe99e0b86d576da1312593b39f47d8ceef365e95ed/packaging-26.2-py3-none-any.whl"
+    },
+    {
+      "path": "release/extensions/system/blender_vfx_qt_runtime/wheels/pyside6-6.11.0-cp310-abi3-win_amd64.whl",
+      "sha256": "9092cb002ca43c64006afb2e0d0f6f51aef17aa737c33a45e502326a081ddcbc",
+      "bytes": 577988,
+      "url": "https://files.pythonhosted.org/packages/ac/98/150e01a026df3e9697310236821fa825319bb4b9d6137539cb25a3032968/pyside6-6.11.0-cp310-abi3-win_amd64.whl"
+    },
+    {
+      "path": "release/extensions/system/blender_vfx_qt_runtime/wheels/pyside6_addons-6.11.0-cp310-abi3-win_amd64.whl",
+      "sha256": "413e6121c24f5ffdce376298059eddecff74aa6d638e94e0f6015b33d29b889e",
+      "bytes": 168723088,
+      "url": "https://files.pythonhosted.org/packages/35/9a/46d271fedfabad8c6dce2ebb69bb593745487ed33753a56a47c3ba4fdb1c/pyside6_addons-6.11.0-cp310-abi3-win_amd64.whl"
+    },
+    {
+      "path": "release/extensions/system/blender_vfx_qt_runtime/wheels/pyside6_essentials-6.11.0-cp310-abi3-win_amd64.whl",
+      "sha256": "3b3362882ad9389357a80504e600180006a957731fec05786fced7b038461fdf",
+      "bytes": 75793322,
+      "url": "https://files.pythonhosted.org/packages/ff/37/ba95c6262836d2b286b4e05a9d16a5e870995d5d2503ac6adc6312208049/pyside6_essentials-6.11.0-cp310-abi3-win_amd64.whl"
+    },
+    {
+      "path": "release/extensions/system/blender_vfx_qt_runtime/wheels/qtpy-2.4.3-py3-none-any.whl",
+      "sha256": "72095afe13673e017946cc258b8d5da43314197b741ed2890e563cf384b51aa1",
+      "bytes": 95045,
+      "url": "https://files.pythonhosted.org/packages/69/76/37c0ccd5ab968a6a438f9c623aeecc84c202ab2fabc6a8fd927580c15b5a/QtPy-2.4.3-py3-none-any.whl"
+    },
+    {
+      "path": "release/extensions/system/blender_vfx_qt_runtime/wheels/shiboken6-6.11.0-cp310-abi3-win_amd64.whl",
+      "sha256": "483ff78a73c7b3189ca924abc694318084f078bcfeaffa68e32024ff2d025ee1",
+      "bytes": 1222132,
+      "url": "https://files.pythonhosted.org/packages/72/f7/44c0c42c3f5f29dec457fd46ea0552174bcb8aa75becf03bbd90308ba07b/shiboken6-6.11.0-cp310-abi3-win_amd64.whl"
+    }
+  ]
+}
