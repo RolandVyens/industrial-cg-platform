@@ -34,7 +34,9 @@ def main():
             if count != size or digest.hexdigest() != oid:
                 raise RuntimeError('Download hash or length mismatch: ' + path)
             temp.seek(0)
-            cleaned = subprocess.run(['git', '-C', str(root), 'lfs', 'clean', '--filename', path],
+            # Older LFS versions use the current pointer file's size as a filename hint.
+            # The verified download is the input here, so omit that unrelated hint.
+            cleaned = subprocess.run(['git', '-C', str(root), 'lfs', 'clean'],
                                      stdin=temp, stdout=subprocess.PIPE, check=True).stdout
             if cleaned != expected:
                 raise RuntimeError('Git LFS produced an unexpected pointer: ' + path)
