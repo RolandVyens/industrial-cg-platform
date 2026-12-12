@@ -49,6 +49,11 @@ See release/text/readme.html for packaged end-user notes.
 Industrial CG Platform 是面向镜头生产的 Blender VFX 渲染分支。
 当前公开文档维护在 CGWeave Industrial 3D 网站。
 
+Windows 5.2.5 LTS 和 5.3.1 同时新增：
+
+- **环境雾（Environment Fog）**：支持点光、聚光、面光和太阳光的快速雾散射与吸收，Density/Color 程序节点、灯组体积通道，以及 CPU/OptiX 下的 Alpha-only、Simple、Physical Deep EXR 输出。
+- **灯光运动模糊**：在快门时间内采样点光、聚光、面光和太阳光的运动，以及支持的灯光参数和材质输入动画。沿用 Blender 现有的物体 Motion Blur 与 Steps 设置，Area Portal 不参与。
+
 <table>
   <tr>
     <td width="180" align="center" valign="middle">
