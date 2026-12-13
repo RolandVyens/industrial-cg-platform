@@ -72,6 +72,8 @@ def register():
         for cls in mod.classes:
             register_class(cls)
 
+    from . import icp_mcp
+    icp_mcp.register()
     blender_vfx_viewlayer_manager.register()
     bone_selection_sets.register()
     copy_global_transform.register()
@@ -85,6 +87,8 @@ def unregister():
         copy_global_transform,
     )
 
+    from . import icp_mcp
+    icp_mcp.unregister()
     blender_vfx_viewlayer_manager.unregister()
     bone_selection_sets.unregister()
     copy_global_transform.unregister()
