@@ -31,6 +31,13 @@ _AUTOSTART_DELAY = 1.0
 # Store the CLI handle, only for correct register/unregister.
 _cli_commands: list[object] = []
 
+
+def _refresh_configuration_window() -> None:
+    import sys
+    manager = sys.modules.get(__package__ + '.qt_manager')
+    if manager is not None:
+        manager.refresh_manager()
+
 # This error is shown in the UI & command line when online access isn't enabled.
 #
 # NOTE(@ideasman42): we could consider `localhost` to be acceptable, this is a grey area
@@ -186,8 +193,10 @@ class _BlenderMCPPreferences(bpy.types.AddonPreferences):  # type: ignore[misc]
     def draw(self, context: bpy.types.Context) -> None:
         del context
         layout = self.layout
-        layout.prop(self, "host")
-        layout.prop(self, "port")
+        address = layout.column()
+        address.enabled = not mcp_to_blender_server.is_running()
+        address.prop(self, "host")
+        address.prop(self, "port")
         layout.prop(self, "use_autostart")
         layout.prop(self, "autostart_delay")
         layout.prop(self, "timer_interval_active")
@@ -222,6 +231,9 @@ class _BLMCP_OT_server_start(bpy.types.Operator):  # type: ignore[misc]
         if not _State.startup_online_ok_or_error():
             self.report({"ERROR"}, _state_offline_error_message)
             return {"CANCELLED"}
+        cancel_pending_autostart()
+        if mcp_to_blender_server.is_running():
+            return {"FINISHED"}
         # Clear any stale auto-start error so it does not persist in the UI.
         _State.startup_info_clear()
         prefs = context.preferences.addons[__package__].preferences
@@ -237,11 +249,13 @@ class _BLMCP_OT_server_start(bpy.types.Operator):  # type: ignore[misc]
             _State.startup_info_set_from_exception(ex)
             self.report({"ERROR"}, str(ex))
             return {"CANCELLED"}
-        bpy.app.timers.register(
-            execute_interactive.run,
-            first_interval=mcp_to_blender_server.TIMER_INTERVAL_ACTIVE,
-            persistent=True)
+        if not bpy.app.timers.is_registered(execute_interactive.run):
+            bpy.app.timers.register(
+                execute_interactive.run,
+                first_interval=mcp_to_blender_server.TIMER_INTERVAL_ACTIVE,
+                persistent=True)
         self.report({"INFO"}, "MCP server started on {:s}:{:d}".format(prefs.host, prefs.port))
+        _refresh_configuration_window()
         return {"FINISHED"}
 
 
@@ -253,6 +267,7 @@ class _BLMCP_OT_server_stop(bpy.types.Operator):  # type: ignore[misc]
     def execute(self, context: bpy.types.Context) -> set[str]:
         del context
         from . import execute_interactive
+        cancel_pending_autostart()
 
         # Clear any stale auto-start error so it does not persist in the UI.
         _State.startup_info_clear()
@@ -260,6 +275,7 @@ class _BLMCP_OT_server_stop(bpy.types.Operator):  # type: ignore[misc]
         if bpy.app.timers.is_registered(execute_interactive.run):
             bpy.app.timers.unregister(execute_interactive.run)
         self.report({"INFO"}, "MCP bridge server stopped")
+        _refresh_configuration_window()
         return {"FINISHED"}
 
 
@@ -294,10 +310,18 @@ def _autostart_timer() -> None:
         _State.startup_info_set_from_exception(ex)
         return
 
-    bpy.app.timers.register(
-        execute_interactive.run,
-        first_interval=mcp_to_blender_server.TIMER_INTERVAL_ACTIVE,
-        persistent=True)
+    if not bpy.app.timers.is_registered(execute_interactive.run):
+        bpy.app.timers.register(
+            execute_interactive.run,
+            first_interval=mcp_to_blender_server.TIMER_INTERVAL_ACTIVE,
+            persistent=True)
+    _refresh_configuration_window()
+
+
+def cancel_pending_autostart() -> None:
+    """Opening configuration or explicitly stopping must not start a delayed listener."""
+    if bpy.app.timers.is_registered(_autostart_timer):
+        bpy.app.timers.unregister(_autostart_timer)
 
 
 def _cli_execute_handler(argv: list[str]) -> int:
@@ -338,6 +362,12 @@ def register() -> None:
 
 def unregister() -> None:
     from . import execute_interactive
+    import sys
+
+    # Do not import Qt just to disable a never-opened extension.
+    manager = sys.modules.get(__package__ + '.qt_manager')
+    if manager is not None:
+        manager.shutdown_manager()
 
     for cmd in _cli_commands:
         bpy.utils.unregister_cli_command(cmd)

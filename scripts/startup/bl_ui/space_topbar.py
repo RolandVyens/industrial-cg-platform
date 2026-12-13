@@ -133,6 +133,8 @@ class TOPBAR_MT_editor_menus(Menu):
 
         layout.menu("TOPBAR_MT_window")
         layout.menu("TOPBAR_MT_help")
+        if sys.platform == "win32":
+            layout.menu("TOPBAR_MT_icp_mcp")
 
 
 class TOPBAR_MT_blender(Menu):
