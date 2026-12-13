@@ -9,8 +9,18 @@ import json
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from . import integration
+try:
+    import icp_mcp_i18n as i18n
+except ImportError:
+    from . import i18n
+
+_iface = i18n.pgettext_iface
+_tip = i18n.pgettext_tip
+_rpt = i18n.pgettext_rpt
 
 __all__ = ('MCPWindow',)
+# Lookup aliases are private implementation details.
+
 
 _CLIENTS = {
     "claude": "Claude Desktop",
@@ -21,8 +31,14 @@ _CLIENTS = {
 _PRIMARY = "background:#355f94; color:#fff; border:1px solid #7fb1e8;"
 
 
+def _set_text(widget, text):
+    widget.setProperty("mcp_source_text", text)
+    widget.setText(_iface(text))
+
+
 def _label(text, color="#e6e6e6", bold=False):
-    label = QtWidgets.QLabel(text)
+    label = QtWidgets.QLabel()
+    _set_text(label, text)
     label.setTextFormat(QtCore.Qt.TextFormat.PlainText)
     label.setStyleSheet(
         f"background:transparent; color:{color}; padding:0; font-weight:{600 if bold else 400};"
@@ -31,7 +47,8 @@ def _label(text, color="#e6e6e6", bold=False):
 
 
 def _button(text, slot, width=100):
-    button = QtWidgets.QPushButton(text)
+    button = QtWidgets.QPushButton()
+    _set_text(button, text)
     button.setAutoDefault(False)
     button.setMinimumSize(width, 28)
     button.clicked.connect(slot)
@@ -116,9 +133,9 @@ class MCPWindow(QtWidgets.QDialog):
         port.setMinimumWidth(84)
         row.addWidget(self._field("port", port))
         row.addSpacing(15)
-        row.addWidget(self._field("use_autostart", QtWidgets.QCheckBox("Auto Start")))
+        row.addWidget(self._field("use_autostart", QtWidgets.QCheckBox(_iface("Auto Start"))))
         self._advanced = QtWidgets.QToolButton()
-        self._advanced.setText("Advanced")
+        _set_text(self._advanced, "Advanced")
         self._advanced.setCheckable(True)
         self._advanced.setToolButtonStyle(QtCore.Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self._advanced.setArrowType(QtCore.Qt.ArrowType.RightArrow)
@@ -142,7 +159,7 @@ class MCPWindow(QtWidgets.QDialog):
             line, col = divmod(index, 2)
             grid.addWidget(_label(title), line, col * 2)
             grid.addWidget(self._field(name, spin), line, col * 2 + 1)
-        grid.addWidget(self._field("use_log", QtWidgets.QCheckBox("Log")), 2, 0)
+        grid.addWidget(self._field("use_log", QtWidgets.QCheckBox(_iface("Log"))), 2, 0)
         panel.hide()
         layout.addWidget(panel)
         self._advanced.toggled.connect(panel.setVisible)
@@ -192,7 +209,8 @@ class MCPWindow(QtWidgets.QDialog):
         self.resize(self.width(), self.sizeHint().height())
 
     def _message(self, text):
-        self._notice.setText(text)
+        self._notice_source = text
+        self._notice.setText(i18n.translate_message(text))
         self._notice.setVisible(bool(text))
         self.resize(self.width(), self.sizeHint().height())
 
@@ -206,6 +224,21 @@ class MCPWindow(QtWidgets.QDialog):
         if self._closing:
             return
         try:
+            for widget in self.findChildren(QtWidgets.QWidget):
+                source = widget.property("mcp_source_text")
+                if source is not None:
+                    widget.setText(_iface(source))
+                tooltip = widget.property("mcp_source_tip")
+                if tooltip is not None:
+                    widget.setToolTip(i18n.translate_message(tooltip, _tip))
+            self._fields["use_autostart"].setText(_iface("Auto Start"))
+            self._fields["use_log"].setText(_iface("Log"))
+            if hasattr(self, '_notice_source'):
+                self._notice.setText(i18n.translate_message(self._notice_source))
+            prefs = integration.preferences()
+            for name, widget in self._fields.items():
+                if name not in ('host', 'port'):
+                    widget.setToolTip(_tip(prefs.bl_rna.properties[name].description))
             state = integration.snapshot()
             for name, widget in self._fields.items():
                 with QtCore.QSignalBlocker(widget):
@@ -220,11 +253,11 @@ class MCPWindow(QtWidgets.QDialog):
             if previous and any(previous[k] != state[k] for k in ("running", "host", "port", "error")):
                 self._message("")
             running = state["running"]
-            text = f"Listening on {state['host']}:{state['port']}" if running else "Bridge stopped"
+            text = _iface("Listening on {host}:{port}").format(host=state["host"], port=state["port"]) if running else _iface("Bridge stopped")
             self._bridge.setText(text)
-            self._bridge.setToolTip(text)
+            self._bridge.setToolTip(_tip("Listening on {host}:{port}").format(host=state["host"], port=state["port"]) if running else _tip("Bridge stopped"))
             self._dot.setStyleSheet("background:transparent; color:" + ("#8fc9a2" if running else "#bdbdbd"))
-            self._toggle.setText("Stop" if running else "Start")
+            _set_text(self._toggle, "Stop" if running else "Start")
             self._toggle.setStyleSheet("" if running else _PRIMARY)
             self._enable_controls()
             if state.get("error"):
@@ -242,7 +275,7 @@ class MCPWindow(QtWidgets.QDialog):
         for key in ("host", "port"):
             self._fields[key].setReadOnly(not editable)
             self._fields[key].setToolTip(
-                "" if editable else "Stop the bridge and finish any current operation to edit."
+                "" if editable else _tip("Stop the bridge and finish any current operation to edit.")
             )
         self._check.setEnabled(available)
         for status, install, copy in self._clients.values():
@@ -297,10 +330,10 @@ class MCPWindow(QtWidgets.QDialog):
             }
             if action == "status":
                 for status, install, _ in self._clients.values():
-                    status.setText("Not checked")
+                    _set_text(status, "Not checked")
                     status.setToolTip("")
                     status.setProperty("unavailable", False)
-                    install.setText("Add")
+                    _set_text(install, "Add")
             if action != "status" or not self._state.get("error"):
                 self._message(progress[action])
             process.finished.connect(lambda code, result: self._finished(process, action, client, code, result))
@@ -395,20 +428,23 @@ class MCPWindow(QtWidgets.QDialog):
             "needs_update": "Update required",
             "error": "Read error",
         }
-        status.setText(titles.get(state, "Unknown"))
-        status.setToolTip(message)
+        _set_text(status, titles.get(state, "Unknown"))
+        status.setProperty("mcp_source_tip", message)
+        status.setToolTip(i18n.translate_message(message, _tip))
         status.setProperty("unavailable", state == "error")
-        install.setText("Update" if state in {"configured", "needs_update"} else "Add")
+        _set_text(install, "Update" if state in {"configured", "needs_update"} else "Add")
 
     def _confirm(self, client, message):
         box = QtWidgets.QMessageBox(self)
         self._confirmation = box
         self._enable_controls()
-        box.setWindowTitle(f"Update {_CLIENTS[client]}?")
+        box.setWindowTitle(_iface("Update {client}?").format(client=_CLIENTS[client]))
         box.setTextFormat(QtCore.Qt.TextFormat.PlainText)
-        box.setText(message)
+        box.setText(i18n.translate_message(message))
         buttons = QtWidgets.QMessageBox.StandardButton
         box.setStandardButtons(buttons.Yes | buttons.Cancel)
+        box.button(buttons.Yes).setText(_iface("Yes"))
+        box.button(buttons.Cancel).setText(_iface("Cancel"))
         box.setDefaultButton(buttons.Cancel)
 
         def answered(result):

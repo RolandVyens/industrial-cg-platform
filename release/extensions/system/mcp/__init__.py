@@ -21,6 +21,12 @@ from bpy.props import (
 )  # pylint: disable=import-error
 
 from . import mcp_to_blender_server
+try:
+    import icp_mcp_i18n as _i18n
+    _owns_i18n = False
+except ImportError:
+    from . import i18n as _i18n
+    _owns_i18n = True
 
 _PORT_MIN = 1024
 _PORT_MAX = 65535
@@ -98,16 +104,19 @@ class _BlenderMCPPreferences(bpy.types.AddonPreferences):  # type: ignore[misc]
     bl_idname = __package__
 
     host: StringProperty(  # type: ignore[valid-type]
+        translation_context="ICP_MCP",
         name="Host",
         default=mcp_to_blender_server.DEFAULT_HOST,
     )
     port: IntProperty(  # type: ignore[valid-type]
+        translation_context="ICP_MCP",
         name="Port",
         default=mcp_to_blender_server.DEFAULT_PORT,
         min=_PORT_MIN,
         max=_PORT_MAX,
     )
     use_autostart: BoolProperty(  # type: ignore[valid-type]
+        translation_context="ICP_MCP",
         name="Auto Start",
         description=(
             "Automatically start the MCP bridge server when Blender starts.\n"
@@ -117,6 +126,7 @@ class _BlenderMCPPreferences(bpy.types.AddonPreferences):  # type: ignore[misc]
         default=True,
     )
     autostart_delay: FloatProperty(  # type: ignore[valid-type]
+        translation_context="ICP_MCP",
         name="Auto Start Delay",
         description=(
             "Seconds to wait after Blender starts before auto-starting the server.\n"
@@ -134,6 +144,7 @@ class _BlenderMCPPreferences(bpy.types.AddonPreferences):  # type: ignore[misc]
         mcp_to_blender_server.use_log = self.use_log
 
     use_log: BoolProperty(  # type: ignore[valid-type]
+        translation_context="ICP_MCP",
         name="Log",
         description="Print every tool request and response status to the terminal",
         default=False,
@@ -146,6 +157,7 @@ class _BlenderMCPPreferences(bpy.types.AddonPreferences):  # type: ignore[misc]
         mcp_to_blender_server.timer_internal_vars_calc(active=self.timer_interval_active)
 
     timer_interval_active: FloatProperty(  # type: ignore[valid-type]
+        translation_context="ICP_MCP",
         name="Timer Interval",
         description="Seconds between queue polling ticks in interactive mode",
         default=0.25,
@@ -163,6 +175,7 @@ class _BlenderMCPPreferences(bpy.types.AddonPreferences):  # type: ignore[misc]
         mcp_to_blender_server.timer_internal_vars_calc(idle=self.timer_interval_idle)
 
     timer_interval_idle: FloatProperty(  # type: ignore[valid-type]
+        translation_context="ICP_MCP",
         name="Timer Interval Idle",
         description="Seconds between queue polling ticks while idle (no pending work)",
         default=1.0,
@@ -180,6 +193,7 @@ class _BlenderMCPPreferences(bpy.types.AddonPreferences):  # type: ignore[misc]
         mcp_to_blender_server.timer_internal_vars_calc(idle_delay=self.timer_interval_idle_delay)
 
     timer_interval_idle_delay: FloatProperty(  # type: ignore[valid-type]
+        translation_context="ICP_MCP",
         name="Idle Delay",
         description="Seconds of inactivity before switching to the idle polling interval",
         default=5.0,
@@ -207,16 +221,17 @@ class _BlenderMCPPreferences(bpy.types.AddonPreferences):  # type: ignore[misc]
 
         if mcp_to_blender_server.is_running():
             layout.operator("blmcp.server_stop", icon="CANCEL")
-            layout.label(text="Server is running", icon="CHECKMARK")
+            layout.label(text="Server is running", text_ctxt="ICP_MCP", icon="CHECKMARK")
         else:
             layout.operator("blmcp.server_start", icon="PLAY")
-            layout.label(text="Server is stopped", icon="X")
+            layout.label(text="Server is stopped", text_ctxt="ICP_MCP", icon="X")
 
         if _State.autostart_error:
-            layout.label(text=_State.autostart_error, icon="ERROR")
+            layout.label(text=_i18n.translate_message(_State.autostart_error), icon="ERROR", translate=False)
 
 
 class _BLMCP_OT_server_start(bpy.types.Operator):  # type: ignore[misc]
+    bl_translation_context = "ICP_MCP"
     bl_idname = "blmcp.server_start"
     bl_label = "Start MCP Bridge Server"
     bl_description = "Start the MCP socket bridge server that the MCP server can connect to"
@@ -227,10 +242,10 @@ class _BLMCP_OT_server_start(bpy.types.Operator):  # type: ignore[misc]
         # Timers do not fire in background mode. Use the CLI command instead:
         # `blender --background file.blend --command blender_mcp`.
         if bpy.app.background:
-            self.report({"ERROR"}, "Use `--command blender_mcp` to start the MCP bridge server in background mode")
+            self.report({"ERROR"}, _i18n.pgettext_rpt("Use `--command blender_mcp` to start the MCP bridge server in background mode"))
             return {"CANCELLED"}
         if not _State.startup_online_ok_or_error():
-            self.report({"ERROR"}, _state_offline_error_message)
+            self.report({"ERROR"}, _i18n.pgettext_rpt(_state_offline_error_message))
             return {"CANCELLED"}
         cancel_pending_autostart()
         if mcp_to_blender_server.is_running():
@@ -248,19 +263,20 @@ class _BLMCP_OT_server_start(bpy.types.Operator):  # type: ignore[misc]
             mcp_to_blender_server.start(prefs.host, prefs.port)
         except Exception as ex:  # pylint: disable=broad-exception-caught
             _State.startup_info_set_from_exception(ex)
-            self.report({"ERROR"}, str(ex))
+            self.report({"ERROR"}, _i18n.translate_message(str(ex)))
             return {"CANCELLED"}
         if not bpy.app.timers.is_registered(execute_interactive.run):
             bpy.app.timers.register(
                 execute_interactive.run,
                 first_interval=mcp_to_blender_server.TIMER_INTERVAL_ACTIVE,
                 persistent=True)
-        self.report({"INFO"}, "MCP server started on {:s}:{:d}".format(prefs.host, prefs.port))
+        self.report({"INFO"}, _i18n.pgettext_rpt("MCP server started on {:s}:{:d}").format(prefs.host, prefs.port))
         _refresh_configuration_window()
         return {"FINISHED"}
 
 
 class _BLMCP_OT_server_stop(bpy.types.Operator):  # type: ignore[misc]
+    bl_translation_context = "ICP_MCP"
     bl_idname = "blmcp.server_stop"
     bl_label = "Stop MCP Server"
     bl_description = "Stop the MCP Bridge Server"
@@ -275,7 +291,7 @@ class _BLMCP_OT_server_stop(bpy.types.Operator):  # type: ignore[misc]
         mcp_to_blender_server.stop()
         if bpy.app.timers.is_registered(execute_interactive.run):
             bpy.app.timers.unregister(execute_interactive.run)
-        self.report({"INFO"}, "MCP bridge server stopped")
+        self.report({"INFO"}, _i18n.pgettext_rpt("MCP bridge server stopped"))
         _refresh_configuration_window()
         return {"FINISHED"}
 
@@ -343,6 +359,8 @@ _classes = (
 
 
 def register() -> None:
+    if _owns_i18n:
+        _i18n.register_translations()
     for cls in _classes:
         bpy.utils.register_class(cls)
     _cli_commands.append(bpy.utils.register_cli_command("blender_mcp", _cli_execute_handler))
@@ -382,3 +400,5 @@ def unregister() -> None:
         bpy.app.timers.unregister(execute_interactive.run)
     for cls in reversed(_classes):
         bpy.utils.unregister_class(cls)
+    if _owns_i18n:
+        _i18n.unregister_translations()
