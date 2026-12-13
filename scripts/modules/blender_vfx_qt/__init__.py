@@ -136,7 +136,9 @@ def _enable_runtime_extension() -> tuple[str, Path, tuple[Path, ...]]:
 
     module = addon_utils.enable(
         module_name,
-        default_set=False,
+        # Keep the shared wheels eligible during later extension refreshes.
+        # Otherwise enabling MCP or another Qt consumer uninstalls loaded Qt DLLs.
+        default_set=True,
         persistent=False,
         handle_error=err_cb,
     )
