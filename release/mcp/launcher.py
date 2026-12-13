@@ -7,6 +7,8 @@ from pathlib import Path
 import site
 import sys
 
+__all__ = ('DIRECTORY', 'ROOT', 'manifest')
+
 DIRECTORY = Path(__file__).resolve().parent
 manifest = json.loads((DIRECTORY / 'BUNDLE.json').read_text(encoding='utf-8'))
 ROOT = DIRECTORY.parent
