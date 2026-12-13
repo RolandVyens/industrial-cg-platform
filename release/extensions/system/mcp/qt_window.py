@@ -16,7 +16,6 @@ except ImportError:
 
 _iface = i18n.pgettext_iface
 _tip = i18n.pgettext_tip
-_rpt = i18n.pgettext_rpt
 
 __all__ = ('MCPWindow',)
 # Lookup aliases are private implementation details.
@@ -250,6 +249,9 @@ class MCPWindow(QtWidgets.QDialog):
                         widget.setValue(state[name])
             previous = self._state
             self._state = state
+            if previous and any(previous[k] != state[k] for k in ('host', 'port')):
+                self._invalidate_clients()
+                QtCore.QTimer.singleShot(0, lambda: self.run_action('status'))
             if previous and any(previous[k] != state[k] for k in ("running", "host", "port", "error")):
                 self._message("")
             running = state["running"]
@@ -292,8 +294,6 @@ class MCPWindow(QtWidgets.QDialog):
             self._message(str(exc))
             return
         self.refresh_from_blender()
-        if name in {"host", "port"}:
-            self.run_action("status")
 
     def _toggle_bridge(self):
         try:
@@ -320,6 +320,7 @@ class MCPWindow(QtWidgets.QDialog):
             process = QtCore.QProcess(self)
             self._process = process
             self._action = action
+            self._worker_address = (self._state['host'], self._state['port'])
             self._timed_out = False
             self._enable_controls()
             progress = {
@@ -341,7 +342,7 @@ class MCPWindow(QtWidgets.QDialog):
             timer = QtCore.QTimer(process)
             timer.setSingleShot(True)
             timer.timeout.connect(lambda: self._timeout(process))
-            timer.start(30000 if action == "check" else 15000)
+            timer.start(30000 if action in ('check', 'install') else 15000)
             process.start(command[0], command[1:])
         except Exception as exc:
             if self._process is not None:
@@ -350,11 +351,6 @@ class MCPWindow(QtWidgets.QDialog):
 
     def _timeout(self, process):
         if process is not self._process:
-            return
-        if self._action == "install":
-            if self._closing:
-                return
-            self._message("Client setup is still running. Wait for it to finish before closing.")
             return
         self._timed_out = True
         process.kill()
@@ -380,7 +376,9 @@ class MCPWindow(QtWidgets.QDialog):
             self.deleteLater()
             return
         if self._timed_out:
-            self._message("MCP worker timed out. Try again.")
+            self._invalidate_clients()
+            self._message("Client setup stopped. Check configuration status; a completed update may remain."
+                          if action == 'install' else "MCP worker timed out. Try again.")
             return
         if result == QtCore.QProcess.ExitStatus.CrashExit:
             self._message(f"MCP worker stopped unexpectedly (exit {code}).")
@@ -388,8 +386,17 @@ class MCPWindow(QtWidgets.QDialog):
         try:
             data = json.loads(bytes(process.readAllStandardOutput()))
             message = data.get("message", "")
+            current = integration.snapshot()
+            if (current['host'], current['port']) != self._worker_address:
+                self.refresh_from_blender()
+                self._invalidate_clients()
+                QtCore.QTimer.singleShot(0, lambda: self.run_action('status'))
+                return
             if action == "install" and data.get("confirmation_required") and client in _CLIENTS:
-                self._confirm(client, message)
+                token = data.get('confirmation_token')
+                if not isinstance(token, str) or len(token) != 64:
+                    raise ValueError('Missing configuration confirmation token')
+                self._confirm(client, message, token)
                 return
             if code or not data["ok"]:
                 self._message(message or f"MCP worker failed (exit {code}).")
@@ -434,7 +441,15 @@ class MCPWindow(QtWidgets.QDialog):
         status.setProperty("unavailable", state == "error")
         _set_text(install, "Update" if state in {"configured", "needs_update"} else "Add")
 
-    def _confirm(self, client, message):
+    def _invalidate_clients(self):
+        for status, install, _copy in self._clients.values():
+            _set_text(status, 'Not checked')
+            status.setProperty('mcp_source_tip', '')
+            status.setToolTip('')
+            status.setProperty('unavailable', False)
+            _set_text(install, 'Add')
+
+    def _confirm(self, client, message, token):
         box = QtWidgets.QMessageBox(self)
         self._confirmation = box
         self._enable_controls()
@@ -454,7 +469,7 @@ class MCPWindow(QtWidgets.QDialog):
             if self._closing:
                 return
             if result == buttons.Yes:
-                self.run_action("install", client, confirm=True)
+                self.run_action("install", client, confirm=token)
             else:
                 self._message("Update canceled. No configuration changed.")
 
@@ -472,17 +487,13 @@ class MCPWindow(QtWidgets.QDialog):
         self.close()
 
     def closeEvent(self, event):
-        if not self._closing and self._process is not None and self._action == "install":
-            self._message("Wait for client setup to finish before closing.")
-            event.ignore()
-            return
         self._closing = True
         self.closing.emit()
         self.setObjectName("")
         event.accept()
-        # Keep the QProcess parent alive until Qt delivers its final signal. An install
-        # can be in an atomic replacement, so let it finish silently on unregister.
+        # A stopped writer leaves either the original or a complete replacement.
+        # Keep the parent alive until Qt delivers its final signal, and retain backups.
         if self._process is None:
             self.deleteLater()
-        elif self._action != "install":
+        else:
             self._process.kill()

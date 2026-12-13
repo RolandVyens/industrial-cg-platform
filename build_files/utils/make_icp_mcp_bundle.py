@@ -17,6 +17,8 @@ def main():
     parser.add_argument('--uv', default='uv')
     parser.add_argument('--python', default=sys.executable)
     args = parser.parse_args()
+    if not __debug__:
+        raise RuntimeError('MCP bundling requires Python without optimization')
     source = Path(__file__).resolve().parents[2]
     inputs = source / 'release/mcp'
     args.output.mkdir(parents=True, exist_ok=False)
@@ -34,7 +36,10 @@ def main():
     import re
     version = int(re.search(r'#define BLENDER_VERSION\s+(\d+)', header)[1])
     manifest = dict(family=str(version//100)+'.'+str(version%100), server_version=info['server_version'],
-                    wheel_sha256=info['wheel_sha256'], distributions=versions, files=files)
+                    wheel_sha256=info['wheel_sha256'], distributions=versions, files=files,
+                    source_sha=subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD'], text=True).strip(),
+                    inputs_sha256={name: hashlib.sha256((inputs/name).read_bytes()).hexdigest()
+                                   for name in ('SERVER.json', 'requirements.lock', 'launcher.py', 'wheels/'+info['wheel'])})
     (args.output/'BUNDLE.json').write_text(json.dumps(manifest,indent=2)+'\n', encoding='utf-8')
     print(json.dumps(dict(output=str(args.output.resolve()),files=len(files),distributions=len(versions))))
 

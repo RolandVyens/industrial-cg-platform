@@ -28,7 +28,7 @@ def snapshot():
 
 
 def set_preference(name, value):
-    from . import mcp_to_blender_server
+    from . import cancel_pending_autostart, mcp_to_blender_server
     if name not in _PREFERENCE_NAMES:
         raise ValueError('Unknown MCP preference')
     if name in ('host', 'port') and mcp_to_blender_server.is_running():
@@ -36,6 +36,8 @@ def set_preference(name, value):
     if name == 'host' and not str(value).strip():
         raise ValueError('Host must not be empty')
     prefs = preferences()
+    if name == 'use_autostart' and not value:
+        cancel_pending_autostart()
     if getattr(prefs, name) != value:
         setattr(prefs, name, value)
         bpy.context.preferences.is_dirty = True
@@ -67,5 +69,5 @@ def worker_command(action, client='', confirm=False):
     if client:
         command.extend(['--client', client])
     if confirm:
-        command.append('--confirm')
+        command.extend(['--confirm-token', confirm])
     return command

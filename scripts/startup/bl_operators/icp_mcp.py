@@ -24,7 +24,10 @@ def _bridge(enable=False):
         module.cancel_pending_autostart()
         bpy.context.preferences.is_dirty = True
         return module
-    return sys.modules.get(_MODULE)
+    module = sys.modules.get(_MODULE)
+    if enable and module is not None:
+        module.cancel_pending_autostart()
+    return module
 
 
 class WM_OT_icp_mcp(Operator):

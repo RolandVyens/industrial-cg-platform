@@ -303,9 +303,11 @@ def _autostart_timer() -> None:
     """
     from . import execute_interactive
 
+    prefs = bpy.context.preferences.addons[__package__].preferences
+    if not prefs.use_autostart:
+        return
     if not _State.startup_online_ok_or_error():
         return
-    prefs = bpy.context.preferences.addons[__package__].preferences
     mcp_to_blender_server.timer_internal_vars_calc(
         active=prefs.timer_interval_active,
         idle=prefs.timer_interval_idle,
