@@ -9,6 +9,7 @@ Blender add-on that provides an MCP socket bridge-server.
 __all__ = (
     "register",
     "unregister",
+    "cancel_pending_autostart",
 )
 
 import bpy  # pylint: disable=import-error

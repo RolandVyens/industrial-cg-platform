@@ -10,6 +10,8 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from . import integration
 
+__all__ = ('MCPWindow',)
+
 _CLIENTS = {
     "claude": "Claude Desktop",
     "cursor": "Cursor",
@@ -96,7 +98,7 @@ class MCPWindow(QtWidgets.QDialog):
         row = _row(layout)
         row.addWidget(_label("MCP", bold=True))
         row.addSpacing(6)
-        self._dot = _label("●")
+        self._dot = _label("\u25cf")
         row.addWidget(self._dot)
         self._bridge = _label("")
         self._bridge.setMinimumWidth(1)
@@ -288,10 +290,10 @@ class MCPWindow(QtWidgets.QDialog):
             self._timed_out = False
             self._enable_controls()
             progress = {
-                "status": "Reading client configuration…",
-                "copy": "Preparing configuration…",
-                "install": "Preparing client setup…",
-                "check": "Checking the bundled server and Blender bridge…",
+                "status": "Reading client configuration\u2026",
+                "copy": "Preparing configuration\u2026",
+                "install": "Preparing client setup\u2026",
+                "check": "Checking the bundled server and Blender bridge\u2026",
             }
             if action == "status":
                 for status, install, _ in self._clients.values():
@@ -388,7 +390,7 @@ class MCPWindow(QtWidgets.QDialog):
     def _client_status(self, client, state, message):
         status, install, _ = self._clients[client]
         titles = {
-            "configured": "Configured · Reload client",
+            "configured": "Configured \u00b7 Reload client",
             "not_configured": "Not configured",
             "needs_update": "Update required",
             "error": "Read error",

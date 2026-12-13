@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import bpy
 
+__all__ = ('preferences', 'snapshot', 'set_preference', 'start_bridge', 'stop_bridge', 'worker_command')
+
 _PREFERENCE_NAMES = frozenset((
     'host', 'port', 'use_autostart', 'autostart_delay', 'timer_interval_active',
     'timer_interval_idle', 'timer_interval_idle_delay', 'use_log',

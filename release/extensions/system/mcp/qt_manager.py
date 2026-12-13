@@ -6,6 +6,8 @@
 
 _window_cache = {"value": None}
 
+__all__ = ('refresh_manager', 'shutdown_manager', 'show_manager')
+
 
 def refresh_manager():
     window = _window_cache["value"]
