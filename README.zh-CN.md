@@ -5,7 +5,7 @@ See release/text/readme.html for packaged end-user notes.
 
 # Industrial CG Platform
 
-> 完整历史源码候选：先用 `GIT_LFS_SKIP_SMUDGE=1` 克隆，再按[源码获取说明](doc/readme/source-history.md)从 Blender 上游和 PyPI 恢复资源。此分支不代表新二进制版本已经发布。
+> 完整历史源码：先用 `GIT_LFS_SKIP_SMUDGE=1` 克隆，再按[源码获取说明](doc/readme/source-history.md)从 Blender 上游和 PyPI 恢复资源。此分支不代表新二进制版本已经发布。
 
 <p align="center">
   <a href="https://cgweave.com/zh/feature-tracking">
@@ -56,7 +56,7 @@ Windows 5.2.5 LTS 和 5.3.1 同时新增：
 - **环境雾（Environment Fog）**：支持点光、聚光、面光和太阳光的快速雾散射与吸收，Density/Color 程序节点、灯组体积通道，以及 CPU/OptiX 下的 Alpha-only、Simple、Physical Deep EXR 输出。
 - **灯光运动模糊**：在快门时间内采样点光、聚光、面光和太阳光的运动，以及支持的灯光参数和材质输入动画。沿用 Blender 现有的物体 Motion Blur 与 Steps 设置，Area Portal 不参与。
 
-发布包同时内置 **MCP (Industrial CG Platform)** 桥接插件，默认关闭。在 **编辑 > 偏好设置 > 插件** 中启用，再按 ICP Blender MCP 安装说明（独立服务器待发布） 安装和配置独立服务器。
+发布包同时内置 **MCP (Industrial CG Platform)** 桥接插件，默认关闭。在 **编辑 > 偏好设置 > 插件** 中启用，再按[安装与客户端配置](doc/readme/mcp.md)安装独立服务器；说明包含固定源码版本和离线行为。
 
 <table>
   <tr>
