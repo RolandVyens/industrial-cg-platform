@@ -2184,3 +2184,14 @@ endif()
 if(POSTINSTALL_SCRIPT)
   install(SCRIPT ${POSTINSTALL_SCRIPT})
 endif()
+
+
+# Optional reproducible MCP payload, assembled from release/mcp's pinned inputs.
+# Formal Windows ICP packages require this payload in the package integrity gate.
+set(ICP_MCP_BUNDLE_DIR "" CACHE PATH "Prepared isolated ICP MCP Server bundle")
+if(ICP_MCP_BUNDLE_DIR)
+  if(NOT EXISTS "${ICP_MCP_BUNDLE_DIR}/BUNDLE.json")
+    message(FATAL_ERROR "ICP_MCP_BUNDLE_DIR has no BUNDLE.json; prepare the MCP bundle first")
+  endif()
+  install(DIRECTORY "${ICP_MCP_BUNDLE_DIR}/" DESTINATION "./mcp" PATTERN "__pycache__" EXCLUDE)
+endif()

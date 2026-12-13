@@ -1,10 +1,14 @@
 # ICP Blender MCP / ICP Blender MCP 使用说明
 
-The Windows 5.2.5 LTS and 5.3.1 packages include the optional **MCP (Industrial CG Platform)** bridge. The external server runs in your MCP client and must be installed separately. Source and GPL notices: [industrial-cg-platform-mcp](https://github.com/RolandVyens/industrial-cg-platform-mcp).
+Integrated Windows 5.2.5 LTS and 5.3.1 packages include the complete Server and pinned dependencies alongside the optional bridge. Use the top **MCP > Configure...** menu, **Start**, then **Add** for Claude Desktop, Cursor, local VS Code Copilot or Codex. No separate Python or pip installation is required. Source and GPL notices: [industrial-cg-platform-mcp](https://github.com/RolandVyens/industrial-cg-platform-mcp).
 
-Windows 5.2.5 LTS 和 5.3.1 已内置可选的 **MCP (Industrial CG Platform)** 桥接插件。服务器由 MCP 客户端另行启动，需要单独安装。
+Windows 集成包已包含 Server、依赖和桥接。顶部 MCP 原生菜单打开 Qt 配置窗口，点击 Start 及对应 AI 的 Add/Update 即可接入。地址、端口、Auto Start 与插件偏好设置共用；运行时先停止再改地址。窗口关闭不停止桥接，使用 Stop 停止。高级项保留延迟、轮询与日志。
 
-## Install / 安装
+Add/Update preserves other MCP entries and tool approvals and backs up changed files. Conflicting ICP entries require confirmation. Cursor opens its native install prompt; VS Code targets local Copilot user configuration. Unknown/commented JSON is preserved; use Copy Config for manual setup. Codex TOML comments are retained. Configured means the entry was read back, not that an AI session connected. Reload the client and accept its own trust prompts. Check Connection checks only the bundled Server and this Blender bridge. Moving the Blender folder requires Update to refresh client paths. Online Access remains Blender's native permission.
+
+只修改 ICP 条目并保留原文件备份；配置成功与连接成功分别显示。移动 Blender 文件夹后需点 Update。远程/WSL/容器端另行配置。本包 Server 身份为 icp-blender-mcp 1.0.3，提供 28 工具。以下独立安装方式适用于自行安装 Server 的其他环境。
+
+## Optional standalone install / 可选独立安装
 
 Use a separate Python 3.10+ environment, because the upstream server also uses the `blmcp` module name. In PowerShell, from a directory of your choice:
 

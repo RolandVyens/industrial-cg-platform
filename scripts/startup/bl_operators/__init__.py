@@ -26,6 +26,7 @@ _modules = [
     "grease_pencil",
     "image",
     "image_as_planes",
+    "icp_mcp",
     "mesh",
     "node",
     "object",
