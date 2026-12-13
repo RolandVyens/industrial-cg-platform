@@ -1,8 +1,8 @@
-# Full-history source candidates / 完整历史源码候选
+# Full-history source / 完整历史源码
 
-`history/5.2.5` and `history/5.3.1` preserve Blender upstream ancestry. They are candidate source branches, not announcements of qualified binary packages. Existing default branches, release tags and Releases remain unchanged.
+`history/5.2.5` and `history/5.3.1` preserve Blender upstream ancestry. Binary packages are qualified separately and announced on the Releases page. Existing release tags and Releases are preserved.
 
-这两条候选分支保留 Blender 官方祖先历史，不代表正式安装包已完成验收或发布。原默认分支、旧 Tag 和 Release 保持不变。
+这两条分支保留 Blender 官方祖先历史。安装包单独验收，发布状态以 Releases 页面为准；保留旧 Tag 和 Release。
 
 ## Clone without automatic LFS downloads / 先克隆 Git 历史
 
@@ -51,6 +51,6 @@ Follow the [Blender build instructions](https://developer.blender.org/docs/handb
 
 按对应版本的官方构建说明准备工具链，先恢复资源，再运行原生依赖更新流程。保留了官方子模块和 LFS 回退逻辑，不要混用版本。源码 ZIP 不能代替完整 Git/LFS 工作副本。
 
-The optional bundled MCP bridge is disabled by default; its separately installed server is pending publication. Source restore checks do not replace formal package or runtime acceptance.
+The optional bundled MCP bridge is disabled by default. See [MCP installation and client setup](mcp.md) for the separately installed server. Source restore checks do not replace formal package or runtime acceptance.
 
-内置 MCP 桥默认关闭，独立服务器另行发布。源码资源恢复检查不能替代正式包和运行验收。
+内置 MCP 桥默认关闭，独立服务器按 [MCP 安装说明](mcp.md)单独安装。源码资源恢复检查不能替代正式包和运行验收。

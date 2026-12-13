@@ -5,7 +5,7 @@ See release/text/readme.html for packaged end-user notes.
 
 # Industrial CG Platform
 
-> Full-history source candidate: clone with `GIT_LFS_SKIP_SMUDGE=1`, then restore upstream resources and pinned PyPI wheels using the [source checkout notes](doc/readme/source-history.md). These branches do not announce a new binary release.
+> Full-history source: clone with `GIT_LFS_SKIP_SMUDGE=1`, then restore upstream resources and pinned PyPI wheels using the [source checkout notes](doc/readme/source-history.md). These branches do not announce a new binary release.
 
 <p align="center">
   <a href="https://cgweave.com/en/feature-tracking">
@@ -56,7 +56,7 @@ The Windows 5.2.5 LTS and 5.3.1 releases also include:
 - **Environment Fog:** fast atmospheric scattering and absorption with Point, Spot, Area and Sun lights, procedural Density/Color inputs, lightgroup volume passes, and Alpha-only, Simple and Physical Deep EXR output on CPU and OptiX.
 - **Light Motion Blur:** shutter-time sampling for animated Point, Spot, Area and Sun lights, including supported light parameters and shader inputs. Motion Blur and Steps use Blender's existing object controls; Area portals are excluded.
 
-The packages also include the optional **MCP (Industrial CG Platform)** bridge, disabled by default. Enable it in **Edit > Preferences > Add-ons** and install and configure the external `icp-blender-mcp` server separately. The server distribution is pending publication; enabling the bundled bridge alone does not install it.
+The packages also include the optional **MCP (Industrial CG Platform)** bridge, disabled by default. Enable it in **Edit > Preferences > Add-ons** and install and configure the external `icp-blender-mcp` server separately. See the [installation and client setup guide](doc/readme/mcp.md), including the pinned server source and offline behavior.
 
 <table>
   <tr>
