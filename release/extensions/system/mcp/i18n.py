@@ -292,8 +292,8 @@ _MESSAGES = {'MCP': ('MCP', 'MCP', 'MCP'),
                                                        'L\u2019entr\u00e9e ICP existante doit \u00eatre un objet ou une '
                                                        'table'),
  'Configuration is read-only': ('\u914d\u7f6e\u6587\u4ef6\u4e3a\u53ea\u8bfb', '\u8a2d\u5b9a\u6a94\u70ba\u552f\u8b80', 'La configuration est en lecture seule'),
- 'Configuration changed while preparing the update; retry': ('\u51c6\u5907\u66f4\u65b0\u65f6\u914d\u7f6e\u5df2\u88ab\u5176\u4ed6\u7a0b\u5e8f\u4fee\u6539\uff0c\u8bf7\u91cd\u8bd5',
-                                                             '\u6e96\u5099\u66f4\u65b0\u6642\u8a2d\u5b9a\u5df2\u88ab\u5176\u4ed6\u7a0b\u5f0f\u4fee\u6539\uff0c\u8acb\u91cd\u8a66',
+ 'Configuration changed while preparing the update; retry': ('\u51c6\u5907\u66f4\u65b0\u65f6\u914d\u7f6e\u53d1\u751f\u4e86\u53d8\u5316\uff0c\u8bf7\u91cd\u8bd5',
+                                                             '\u6e96\u5099\u66f4\u65b0\u6642\u8a2d\u5b9a\u767c\u751f\u8b8a\u66f4\uff0c\u8acb\u91cd\u8a66',
                                                              'La configuration a chang\u00e9 pendant la '
                                                              'pr\u00e9paration ; r\u00e9essayez'),
  'Configuration readback did not match; the backup is retained': ('\u914d\u7f6e\u56de\u8bfb\u4e0d\u4e00\u81f4\uff0c\u5df2\u4fdd\u7559\u5907\u4efd',
@@ -456,7 +456,22 @@ _MESSAGES = {'MCP': ('MCP', 'MCP', 'MCP'),
  'Seconds of inactivity before switching to the idle polling interval': ('\u65e0\u6d3b\u52a8\u591a\u5c11\u79d2\u540e\u5207\u6362\u5230\u7a7a\u95f2\u8f6e\u8be2\u95f4\u9694',
                                                                          '\u7121\u6d3b\u52d5\u591a\u5c11\u79d2\u5f8c\u5207\u63db\u81f3\u9592\u7f6e\u8f2a\u8a62\u9593\u9694',
                                                                          'Secondes d\u2019inactivit\u00e9 avant le '
-                                                                         'passage \u00e0 l\u2019intervalle de repos')}
+                                                                         'passage \u00e0 l\u2019intervalle de repos'),
+ 'Configuration changed since confirmation; retry': ('\u914d\u7f6e\u5728\u786e\u8ba4\u540e\u53d1\u751f\u4e86\u53d8\u5316\uff0c\u8bf7\u91cd\u8bd5',
+                                                     '\u8a2d\u5b9a\u5728\u78ba\u8a8d\u5f8c\u767c\u751f\u8b8a\u66f4\uff0c\u8acb\u91cd\u8a66',
+                                                     'La configuration a chang\u00e9 depuis la confirmation ; '
+                                                     'r\u00e9essayez'),
+ 'Configuration is being updated; retry': ('\u914d\u7f6e\u6b63\u5728\u66f4\u65b0\uff0c\u8bf7\u91cd\u8bd5',
+                                           '\u8a2d\u5b9a\u6b63\u5728\u66f4\u65b0\uff0c\u8acb\u91cd\u8a66',
+                                           'La configuration est en cours de modification ; r\u00e9essayez'),
+ 'Client setup stopped. Check configuration status; a completed update may remain.': ('\u5ba2\u6237\u7aef\u914d\u7f6e\u64cd\u4f5c\u5df2\u505c\u6b62\uff0c\u8bf7\u68c0\u67e5\u914d\u7f6e\u72b6\u6001\uff1b\u5df2\u5b8c\u6210\u7684\u66f4\u65b0\u53ef\u80fd\u4ecd\u7136\u4fdd\u7559\u3002',
+                                                                                      '\u7528\u6236\u7aef\u8a2d\u5b9a\u4f5c\u696d\u5df2\u505c\u6b62\uff0c\u8acb\u6aa2\u67e5\u8a2d\u5b9a\u72c0\u614b\uff1b\u5df2\u5b8c\u6210\u7684\u66f4\u65b0\u53ef\u80fd\u4ecd\u6703\u4fdd\u7559\u3002',
+                                                                                      'La configuration du '
+                                                                                      'client est arr\u00eat\u00e9e. '
+                                                                                      'V\u00e9rifiez son \u00e9tat ; '
+                                                                                      'une mise \u00e0 jour '
+                                                                                      'termin\u00e9e peut \u00eatre '
+                                                                                      'conserv\u00e9e.')}
 
 _TRANSLATIONS = {
     locale: {(context, source): values[index]
@@ -499,7 +514,7 @@ for _source in _MESSAGES:
                               for literal, field, _, _ in _parts)
         _TEMPLATES.append((_source, re.compile(_expression, re.DOTALL)))
 
-def translate_message(text, lookup=pgettext_rpt):
+def translate_message(text, lookup=pgettext_rpt, _depth=0):
     if not text:
         return text
     translated = lookup(text)
@@ -509,9 +524,11 @@ def translate_message(text, lookup=pgettext_rpt):
         match = expression.fullmatch(text)
         if match:
             values = match.groupdict()
-            if 'detail' in values:
+            if 'detail' in values and _depth < 1:
                 # Translate a known nested application error, preserving system detail.
                 detail = values['detail']
-                values['detail'] = lookup(detail)
+                values['detail'] = translate_message(detail, lookup, _depth + 1)
             return lookup(source).format(**values)
+    if _depth:
+        return text
     return lookup('MCP operation failed: {detail}').format(detail=text)

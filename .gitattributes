@@ -114,3 +114,4 @@ scripts/modules/_bpy_internal/assets/remote_library/*_openapi.py linguist-genera
 # Keep only ICP splash artwork in ordinary Git. Upstream history stays unchanged.
 /release/datafiles/splash.png -filter -diff -merge -text
 /release/mcp/wheels/icp_blender_mcp-1.0.3-py3-none-any.whl -filter -diff -merge -text
+/release/mcp/wheels/icp_blender_mcp-1.0.4-py3-none-any.whl -filter -diff -merge -text

@@ -60,7 +60,6 @@ class _TimerState:
         "interval_idle_delay",
         "idle_countdown_reset",
         "idle_countdown",
-        "client_timeout_countdown",
     )
 
     def __init__(self) -> None:
@@ -71,8 +70,6 @@ class _TimerState:
         self.idle_countdown_reset: int = 0
         # Current countdown. When zero, `timer_idle_interval` returns idle.
         self.idle_countdown: int = 0
-        # Poll ticks before an idle client is evicted.
-        self.client_timeout_countdown: int = 2
 
 
 _timer = _TimerState()
@@ -99,7 +96,6 @@ def timer_internal_vars_calc(
     # Round up so the delay is never shorter than requested.
     _timer.idle_countdown_reset = math.ceil(_timer.interval_idle_delay / _timer.interval_active)
     _timer.idle_countdown = _timer.idle_countdown_reset
-    _timer.client_timeout_countdown = max(2, math.ceil(_CLIENT_TIMEOUT / _timer.interval_active))
 
 
 def timer_idle_reset() -> None:
@@ -155,15 +151,15 @@ class _Client:
     __slots__ = (
         "conn",
         "buffer",
-        "timeout",
+        "deadline",
     )
 
     def __init__(self, conn: socket.socket) -> None:
         self.conn: socket.socket = conn
         # Accumulates data until the null-byte delimiter is received.
         self.buffer: bytearray = bytearray()
-        # Poll ticks remaining before this client is evicted.
-        self.timeout: int = _timer.client_timeout_countdown
+        # Wall-clock inactivity deadline, renewed by actual receive progress.
+        self.deadline: float = time.monotonic() + _CLIENT_TIMEOUT
 
 
 class _PendingWrite(NamedTuple):
@@ -486,29 +482,36 @@ def _service_clients() -> bool:
     # Iterate over a copy since clients may be removed during the loop.
     for client in _state.clients[:]:
         # Evict clients that have not sent a complete request in time.
-        client.timeout -= 1
-        if client.timeout <= 0:
+        if time.monotonic() > client.deadline:
             _close_client_with_response(client, {
                 "status": "error",
                 "message": "Client timed out",
             })
             continue
 
-        try:
-            chunk = client.conn.recv(_RECV_BUFFER_SIZE)
-        except BlockingIOError:
-            # No data available yet.
+        # Drain a bounded amount per client so a long request does not consume
+        # one timer tick per 4 KiB, while other clients retain a fair turn.
+        closed = False
+        for _read in range(64):
+            try:
+                chunk = client.conn.recv(_RECV_BUFFER_SIZE)
+            except BlockingIOError:
+                break
+            except OSError:
+                _close_client(client)
+                closed = True
+                break
+            if not chunk:
+                _close_client(client)
+                closed = True
+                break
+            client.buffer.extend(chunk)
+            client.deadline = time.monotonic() + _CLIENT_TIMEOUT
+            did_work = True
+            if b'\0' in chunk or len(client.buffer) > _MAX_REQUEST_BYTES:
+                break
+        if closed:
             continue
-        except OSError:
-            _close_client(client)
-            continue
-
-        if not chunk:
-            # Client disconnected.
-            _close_client(client)
-            continue
-
-        client.buffer.extend(chunk)
 
         # Guard against unbounded input from a misbehaving client.
         if len(client.buffer) > _MAX_REQUEST_BYTES:
@@ -561,6 +564,8 @@ def poll() -> bool:
     did_work = _flush_pending_writes()
     _accept_clients()
     if _service_clients():
+        did_work = True
+    if _state.clients:
         did_work = True
     if deferred_tool.poll():
         did_work = True

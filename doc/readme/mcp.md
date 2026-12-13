@@ -6,7 +6,7 @@ Windows 集成包已包含 Server、依赖和桥接。顶部 MCP 原生菜单打
 
 Add/Update preserves other MCP entries and tool approvals and backs up changed files. Conflicting ICP entries require confirmation. Cursor opens its native install prompt; VS Code targets local Copilot user configuration. Unknown/commented JSON is preserved; use Copy Config for manual setup. Codex TOML comments are retained. Configured means the entry was read back, not that an AI session connected. Reload the client and accept its own trust prompts. Check Connection checks only the bundled Server and this Blender bridge. Moving the Blender folder requires Update to refresh client paths. Online Access remains Blender's native permission.
 
-只修改 ICP 条目并保留原文件备份；配置成功与连接成功分别显示。移动 Blender 文件夹后需点 Update。远程/WSL/容器端另行配置。本包 Server 身份为 icp-blender-mcp 1.0.3，提供 28 工具。以下独立安装方式适用于自行安装 Server 的其他环境。
+只修改 ICP 条目并保留原文件备份；配置成功与连接成功分别显示。移动 Blender 文件夹后需点 Update。远程/WSL/容器端另行配置。本包 Server 身份为 icp-blender-mcp 1.0.4，提供 28 工具。以下独立安装方式适用于自行安装 Server 的其他环境。
 
 ## Optional standalone install / 可选独立安装
 
@@ -38,9 +38,9 @@ Replace both example paths with your actual paths. / 将示例中的两处路径
 }
 ```
 
-After reconnecting, check that server initialization identifies **icp-blender-mcp 1.0.2**, then call `get_icp_environment_info` (interactive) or `get_icp_environment_info_for_cli` with a saved `.blend` path. These tools report the actual Blender build and ICP capabilities. Multiple bridges need different ports; set `BLENDER_MCP_HOST` / `BLENDER_MCP_PORT` to match their preferences.
+After reconnecting, check that server initialization identifies **icp-blender-mcp 1.0.4**, then call `get_icp_environment_info` (interactive) or `get_icp_environment_info_for_cli` with a saved `.blend` path. These tools report the actual Blender build and ICP capabilities. Multiple bridges need different ports; set `BLENDER_MCP_HOST` / `BLENDER_MCP_PORT` to match their preferences.
 
-重连后确认服务器身份为 **icp-blender-mcp 1.0.2**。交互连接调用 `get_icp_environment_info`；后台调用 `get_icp_environment_info_for_cli` 并提供已保存的 `.blend` 路径，可核对实际构建和 ICP 能力。多套桥接需使用不同端口，并让客户端 `BLENDER_MCP_HOST` / `BLENDER_MCP_PORT` 与插件一致。
+重连后确认服务器身份为 **icp-blender-mcp 1.0.4**。交互连接调用 `get_icp_environment_info`；后台调用 `get_icp_environment_info_for_cli` 并提供已保存的 `.blend` 路径，可核对实际构建和 ICP 能力。多套桥接需使用不同端口，并让客户端 `BLENDER_MCP_HOST` / `BLENDER_MCP_PORT` 与插件一致。
 
 Background tools read the named file from disk only when the initial bridge connection is explicitly refused. A matching open file with unsaved edits uses a temporary snapshot; timeout, malformed response or save failure stops the request. This follows Blender's `bpy.data.is_dirty`: Python edits can leave that flag unset. Save a copy or inspect the live scene directly when that distinction matters. Synchronous background execution has a 120-second limit; late snapshot completion after timeout is not managed as an asynchronous job.
 
