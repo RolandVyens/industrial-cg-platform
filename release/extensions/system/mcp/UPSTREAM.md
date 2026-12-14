@@ -5,7 +5,7 @@ Derived from Blender Lab blender_mcp, maintained for Industrial CG Platform.
 - Upstream: https://projects.blender.org/lab/blender_mcp
 - Upstream revision: `dbbf836ad4b1025f14a2b3b504c43903f39e0b04`
 - ICP source: https://github.com/RolandVyens/industrial-cg-platform-mcp
-- ICP revision: `1afdfb9b7eff084c2a170779f92ff4e7198fe276`
+- ICP revision: `7625be0d8f232db5843141f650b1388fa1ec855b`
 - Bridge source directory: `addon/blender_mcp_addon/`
 - License: GPL-3.0-or-later; see LICENSE. Original Blender Authors headers are preserved.
 
