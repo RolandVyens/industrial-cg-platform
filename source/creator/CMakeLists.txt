@@ -789,11 +789,19 @@ if(UNIX AND NOT APPLE)
     endif()
 
     install(
-      FILES
-        ${CMAKE_SOURCE_DIR}/release/freedesktop/blender.desktop
-        ${CMAKE_SOURCE_DIR}/release/freedesktop/icons/scalable/apps/blender.svg
-        ${CMAKE_SOURCE_DIR}/release/freedesktop/icons/symbolic/apps/blender-symbolic.svg
+      FILES ${CMAKE_SOURCE_DIR}/release/freedesktop/blender.desktop
       DESTINATION "."
+      RENAME industrial-cg-platform.desktop
+    )
+    install(
+      FILES ${CMAKE_SOURCE_DIR}/release/freedesktop/icons/scalable/apps/blender.svg
+      DESTINATION "."
+      RENAME industrial-cg-platform.svg
+    )
+    install(
+      FILES ${CMAKE_SOURCE_DIR}/release/freedesktop/icons/symbolic/apps/blender-symbolic.svg
+      DESTINATION "."
+      RENAME industrial-cg-platform-symbolic.svg
     )
 
     if(WITH_BLENDER_THUMBNAILER)
@@ -815,6 +823,7 @@ if(UNIX AND NOT APPLE)
     endif()
   else()
     # main blender binary
+    install(PROGRAMS ${CMAKE_SOURCE_DIR}/release/bin/industrial-cg-platform DESTINATION "./bin")
     set(BLENDER_BIN "bin/blender")
     install(
       TARGETS blender
@@ -823,6 +832,7 @@ if(UNIX AND NOT APPLE)
     # Misc files.
     install(
       FILES ${CMAKE_SOURCE_DIR}/release/freedesktop/blender.desktop
+      RENAME industrial-cg-platform.desktop
       DESTINATION "./share/applications"
     )
     install(
@@ -831,10 +841,12 @@ if(UNIX AND NOT APPLE)
     )
     install(
       FILES ${CMAKE_SOURCE_DIR}/release/freedesktop/icons/scalable/apps/blender.svg
+      RENAME industrial-cg-platform.svg
       DESTINATION "./share/icons/hicolor/scalable/apps"
     )
     install(
       FILES ${CMAKE_SOURCE_DIR}/release/freedesktop/icons/symbolic/apps/blender-symbolic.svg
+      RENAME industrial-cg-platform-symbolic.svg
       DESTINATION "./share/icons/hicolor/symbolic/apps"
     )
     if(WITH_BLENDER_THUMBNAILER)

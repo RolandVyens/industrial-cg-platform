@@ -117,3 +117,6 @@ scripts/modules/_bpy_internal/assets/remote_library/*_openapi.py linguist-genera
 /release/extensions/system/blender_vfx_qt_runtime/wheels/linux/bqt-2.2.0+icp.linux.1-py3-none-any.whl -filter -diff -merge -text
 /release/extensions/system/blender_vfx_qt_runtime/wheels/linux/bqt-2.2.0+icp.linux.1-source.tar.gz -filter -diff -merge -text
 /release/mcp/wheels/icp_blender_mcp-1.0.5-py3-none-any.whl -filter -diff -merge -text
+/release/freedesktop/icons/scalable/apps/blender.svg -filter -diff -merge -text
+/release/freedesktop/icons/symbolic/apps/blender-symbolic.svg -filter -diff -merge -text
+/release/mcp/wheels/icp_blender_mcp-1.0.6-py3-none-any.whl -filter -diff -merge -text

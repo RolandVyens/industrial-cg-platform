@@ -58,9 +58,9 @@ BLENDER_DIR = ""
 # Path Constants
 
 # These files are included along side a portable Blender installation.
-BLENDER_DESKTOP = "blender.desktop"
+BLENDER_DESKTOP = "industrial-cg-platform.desktop"
 # The target binary.
-BLENDER_FILENAME = "blender"
+BLENDER_FILENAME = "industrial-cg-platform"
 # The target binary (thumbnailer).
 BLENDER_THUMBNAILER_FILENAME = "blender-thumbnailer"
 
@@ -199,7 +199,11 @@ def handle_desktop_file(do_register: bool, all_users: bool) -> str | None:
     with open(filepath_desktop_src, "r", encoding="utf-8") as fh:
         data = fh.read()
 
-    data = data.replace("\nExec=blender %f\n", "\nExec={:s} %f\n".format(BLENDER_BIN))
+    # Undoing desktop string escapes precedes Exec argument unquoting.
+    # https://specifications.freedesktop.org/desktop-entry/latest/exec-variables.html
+    executable = BLENDER_BIN.replace("\\", "\\\\").replace("\"", "\\\"").replace("`", "\\`").replace("$", "\\$")
+    executable = executable.replace("\\", "\\\\").replace("%", "%%")
+    data = data.replace("\nExec=industrial-cg-platform %f\n", '\nExec="{:s}" %f\n'.format(executable))
 
     with open(filepath_desktop_dst, "w", encoding="utf-8") as fh:
         fh.write(data)
@@ -348,7 +352,7 @@ def handle_mime_association_default(do_register: bool, all_users: bool) -> str |
 
 
 def handle_icon(do_register: bool, all_users: bool) -> str | None:
-    filename = "blender.svg"
+    filename = "industrial-cg-platform.svg"
     if all_users:
         base_dir = os.path.join(SYSTEM_PREFIX, "share")
     else:
@@ -492,6 +496,10 @@ def register_impl(do_register: bool, all_users: bool) -> str | None:
         assert BLENDER_BIN != ""
 
     BLENDER_DIR = os.path.dirname(BLENDER_BIN)
+    # Keep desktop and command-line launches on the packaged X11/Qt entrypoint.
+    launcher = os.path.join(BLENDER_DIR, BLENDER_FILENAME)
+    if os.path.isfile(launcher):
+        BLENDER_BIN = launcher
 
     if all_users:
         if not os.access(SYSTEM_PREFIX, os.W_OK):

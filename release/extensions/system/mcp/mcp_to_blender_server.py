@@ -38,7 +38,7 @@ from collections.abc import Callable
 from typing import NamedTuple
 
 DEFAULT_HOST = "localhost"
-DEFAULT_PORT = 9876
+DEFAULT_PORT = 9877
 
 # Seconds between main-thread timer ticks.
 TIMER_INTERVAL_ACTIVE = 0.05
