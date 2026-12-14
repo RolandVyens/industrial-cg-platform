@@ -46,3 +46,7 @@ Local patch state:
 
 - no fork-local patch queue is applied to `bqt` yet
 - Linux support remains deferred and upstream-first
+
+## Linux EL8 runtime
+
+Linux uses Qt/PySide/Shiboken 6.9.3 (manylinux_2_28 x86_64), the same stylesheet/QtPy/packaging versions as Windows, and the existing bqt 2.2.0+icp.linux.1 X11 fork. The matching fork source archive is included beside its wheel. Original licenses and authors are retained. The Linux manifest selects these files; Windows retains its original Qt 6.11.0 set.

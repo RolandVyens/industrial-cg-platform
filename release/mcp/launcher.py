@@ -12,7 +12,7 @@ __all__ = ('DIRECTORY', 'ROOT', 'manifest')
 DIRECTORY = Path(__file__).resolve().parent
 manifest = json.loads((DIRECTORY / 'BUNDLE.json').read_text(encoding='utf-8'))
 ROOT = DIRECTORY.parent
-os.environ['BLENDER_PATH'] = str(ROOT / 'blender.exe')
+os.environ['BLENDER_PATH'] = str(ROOT / manifest.get('blender_executable', 'blender.exe' if os.name == 'nt' else 'blender'))
 sys.dont_write_bytecode = True
 # Only the explicitly shipped dependency directory, never the user's Python site.
 site.addsitedir(str(DIRECTORY / 'packages'))

@@ -59,7 +59,7 @@ def worker_command(action, client='', confirm=False):
     if not manifest_path.is_file():
         raise RuntimeError('The bundled MCP Server is missing. Use the complete ICP release ZIP.')
     manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
-    python = root / manifest['family'] / 'python/bin/python.exe'
+    python = root / manifest.get('python_executable', manifest['family'] + '/python/bin/python.exe')
     launcher = root / 'mcp/launcher.py'
     if not python.is_file() or not launcher.is_file():
         raise RuntimeError('The bundled MCP Python or launcher is missing')

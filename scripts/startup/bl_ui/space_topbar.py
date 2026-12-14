@@ -61,7 +61,7 @@ class TOPBAR_HT_upper_bar(Header):
             new="scene.view_layer_add",
             unlink="scene.view_layer_remove",
         )
-        if sys.platform == "win32":
+        if sys.platform in {"win32", "linux"}:
             row.operator(
                 "wm.blender_vfx_viewlayer_manager_show",
                 text=iface_("ViewLayer Manager"),
@@ -133,7 +133,7 @@ class TOPBAR_MT_editor_menus(Menu):
 
         layout.menu("TOPBAR_MT_window")
         layout.menu("TOPBAR_MT_help")
-        if sys.platform == "win32":
+        if sys.platform in {"win32", "linux"}:
             layout.menu("TOPBAR_MT_icp_mcp")
 
 

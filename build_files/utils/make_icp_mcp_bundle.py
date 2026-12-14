@@ -24,10 +24,11 @@ def main():
     args.output.mkdir(parents=True, exist_ok=False)
     info = json.loads((inputs / 'SERVER.json').read_text(encoding='utf-8'))
     wheel = inputs / 'wheels' / info['wheel']
+    lock_name = 'requirements-linux.lock' if sys.platform.startswith('linux') else 'requirements.lock'
     assert hashlib.sha256(wheel.read_bytes()).hexdigest() == info['wheel_sha256'], 'MCP source wheel changed'
     shutil.copy2(inputs / 'launcher.py', args.output / 'launcher.py')
     subprocess.run([args.uv, 'pip', 'install', '--python', args.python, '--target', str(args.output/'packages'),
-                    '--requirements', str(inputs/'requirements.lock'), str(wheel)], check=True)
+                    '--requirements', str(inputs/lock_name), str(wheel)], check=True)
     files = {str(p.relative_to(args.output)).replace('\\','/'): hashlib.sha256(p.read_bytes()).hexdigest()
              for p in args.output.rglob('*') if p.is_file() and p.suffix != '.pyc'}
     versions = {d.metadata['Name']: d.version for d in importlib.metadata.distributions(path=[str(args.output/'packages')])}
@@ -39,7 +40,10 @@ def main():
                     wheel_sha256=info['wheel_sha256'], distributions=versions, files=files,
                     source_sha=subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD'], text=True).strip(),
                     inputs_sha256={name: hashlib.sha256((inputs/name).read_bytes()).hexdigest()
-                                   for name in ('SERVER.json', 'requirements.lock', 'launcher.py', 'wheels/'+info['wheel'])})
+                                   for name in ('SERVER.json', lock_name, 'launcher.py', 'wheels/'+info['wheel'])})
+    manifest.update(platform=sys.platform, requirements_file=lock_name,
+                    blender_executable='blender.exe' if sys.platform == 'win32' else 'blender',
+                    python_executable=manifest['family']+'/python/bin/'+('python.exe' if sys.platform == 'win32' else 'python'+'.'.join(map(str,sys.version_info[:2]))))
     (args.output/'BUNDLE.json').write_text(json.dumps(manifest,indent=2)+'\n', encoding='utf-8')
     print(json.dumps(dict(output=str(args.output.resolve()),files=len(files),distributions=len(versions))))
 

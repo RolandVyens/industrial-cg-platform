@@ -5,13 +5,14 @@ import hashlib
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import urllib.request
 
 
 def main():
     root = Path(__file__).resolve().parents[2]
-    manifest = json.loads(Path(__file__).with_name('icp_wheels.json').read_text(encoding='utf-8'))
+    manifest = json.loads(Path(__file__).with_name('icp_wheels.linux.json' if sys.platform.startswith('linux') else 'icp_wheels.json').read_text(encoding='utf-8'))
     for row in manifest['wheels']:
         path, oid, size = row['path'], row['sha256'], row['bytes']
         assert path.startswith('release/extensions/system/blender_vfx_qt_runtime/wheels/')
@@ -20,6 +21,9 @@ def main():
         committed = subprocess.check_output(['git', '-C', str(root), 'show', 'HEAD:' + path])
         if committed != expected:
             raise RuntimeError('Checkout does not match the pinned wheel manifest: ' + path)
+        if (root/path).is_file() and hashlib.sha256((root/path).read_bytes()).hexdigest() == oid:
+            print('Verified existing', Path(path).name, flush=True)
+            continue
         print('Downloading and checking', Path(path).name, flush=True)
         with tempfile.TemporaryFile() as temp:
             digest = hashlib.sha256()
@@ -45,7 +49,7 @@ def main():
         with (root / path).open('rb') as restored:
             if hashlib.file_digest(restored, 'sha256').hexdigest() != oid:
                 raise RuntimeError('Working file was not restored; check local modifications: ' + path)
-    print('All eight PyPI wheels restored and verified. No GitHub LFS upload or download was used.')
+    print('All', len(manifest['wheels']), 'PyPI wheels restored and verified. No GitHub LFS upload or download was used.')
 
 
 if __name__ == '__main__':
