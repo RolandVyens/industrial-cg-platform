@@ -26,6 +26,7 @@ __all__ = (
     "use_log",
 )
 
+import errno
 import json
 import math
 import select
@@ -671,12 +672,22 @@ def start(host: str, port: int) -> None:
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        # Windows SO_REUSEADDR permits two live listeners on the same address.
+        # Requests can then reach a different add-on despite a successful bind.
+        if sys.platform == 'win32':
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        else:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.setblocking(False)
         sock.bind((host, port))
         sock.listen(_LISTEN_BACKLOG)
-    except OSError:
+    except OSError as ex:
         sock.close()
+        if ex.errno == errno.EADDRINUSE or getattr(ex, 'winerror', None) in (10013, 10048):
+            raise RuntimeError(
+                'The MCP bridge address is unavailable. Another server may be using this port. '
+                'Stop it or choose another port.'
+            ) from ex
         raise
 
     _state.sock = sock

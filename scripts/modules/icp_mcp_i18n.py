@@ -10,6 +10,14 @@ _DOMAIN = 'industrial_cg_platform_mcp_ui'
 CONTEXT = 'ICP_MCP'
 _REGISTERED = False
 _MESSAGES = {'MCP': ('MCP', 'MCP', 'MCP'),
+ 'The MCP bridge address is unavailable. Another server may be using this port. Stop it or choose another port.': (
+     'MCP \u6865\u63a5\u5730\u5740\u4e0d\u53ef\u7528\uff0c\u7aef\u53e3\u53ef\u80fd\u5df2\u88ab\u5176\u4ed6\u670d\u52a1\u5360\u7528\u3002\u8bf7\u505c\u6b62\u8be5\u670d\u52a1\u6216\u9009\u62e9\u5176\u4ed6\u7aef\u53e3\u3002',
+     'MCP \u6a4b\u63a5\u4f4d\u5740\u7121\u6cd5\u4f7f\u7528\uff0c\u9023\u63a5\u57e0\u53ef\u80fd\u5df2\u88ab\u5176\u4ed6\u670d\u52d9\u4f54\u7528\u3002\u8acb\u505c\u6b62\u8a72\u670d\u52d9\u6216\u9078\u64c7\u5176\u4ed6\u9023\u63a5\u57e0\u3002',
+     'L\u2019adresse de la passerelle MCP est indisponible. Un autre serveur utilise peut-\u00eatre ce port. Arr\u00eatez-le ou choisissez un autre port.'),
+ 'The MCP connection check timed out. Check that the bridge address is available and belongs to this Blender.': (
+     'MCP \u8fde\u63a5\u68c0\u67e5\u8d85\u65f6\u3002\u8bf7\u68c0\u67e5\u6865\u63a5\u5730\u5740\u662f\u5426\u53ef\u7528\uff0c\u5e76\u786e\u8ba4\u8fde\u63a5\u7684\u662f\u5f53\u524d Blender\u3002',
+     'MCP \u9023\u7dda\u6aa2\u67e5\u903e\u6642\u3002\u8acb\u6aa2\u67e5\u6a4b\u63a5\u4f4d\u5740\u662f\u5426\u53ef\u7528\uff0c\u4e26\u78ba\u8a8d\u9023\u7dda\u81f3\u76ee\u524d\u7684 Blender\u3002',
+     'La v\u00e9rification de connexion MCP a expir\u00e9. V\u00e9rifiez que l\u2019adresse de la passerelle est disponible et correspond \u00e0 cette instance de Blender.'),
  'Host': ('\u4e3b\u673a', '\u4e3b\u6a5f', 'H\u00f4te'),
  'Port': ('\u7aef\u53e3', '\u9023\u63a5\u57e0', 'Port'),
  'Start': ('\u542f\u52a8', '\u555f\u52d5', 'D\u00e9marrer'),
