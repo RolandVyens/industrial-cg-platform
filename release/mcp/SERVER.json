@@ -1,5 +1,5 @@
 {
-  "server_version": "1.0.5",
-  "wheel": "icp_blender_mcp-1.0.5-py3-none-any.whl",
-  "wheel_sha256": "b9bebd32710a69a4cfb245975cad34876f01a9a2787a4742115e74f88916a117"
+  "server_version": "1.0.6",
+  "wheel": "icp_blender_mcp-1.0.6-py3-none-any.whl",
+  "wheel_sha256": "c2689bc079a8d1d1247d90495597f00bb049c94773882fe7565817100ca04b07"
 }

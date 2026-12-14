@@ -19,9 +19,9 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install "git+https://github.com/RolandVyens/industrial-cg-platform-mcp.git@9bbae366af97345209348a202563e1e16beb61cd#subdirectory=mcp"
 ```
 
-Enable **Edit > Preferences > Add-ons > MCP (Industrial CG Platform)** in Blender. For interactive tools, start the bridge in its preferences. Default address: `localhost:9876`. Auto Start needs Blender's **Allow Online Access** permission; offline mode leaves the bridge stopped and Blender remains usable. Background `_for_cli` tools use `BLENDER_PATH` and do not require a running bridge.
+Enable **Edit > Preferences > Add-ons > MCP (Industrial CG Platform)** in Blender. For interactive tools, start the bridge in its preferences. Default address: `localhost:9877`. Auto Start needs Blender's **Allow Online Access** permission; offline mode leaves the bridge stopped and Blender remains usable. Background `_for_cli` tools use `BLENDER_PATH` and do not require a running bridge.
 
-在 **编辑 > 偏好设置 > 插件** 启用 **MCP (Industrial CG Platform)**。交互工具还需在插件偏好设置中启动桥接，默认地址 `localhost:9876`。自动启动需要 Blender 的 **Allow Online Access** 权限；离线模式下桥接保持停止，Blender 仍可正常使用。后台 `_for_cli` 工具通过 `BLENDER_PATH` 启动 Blender，无需运行桥接。
+在 **编辑 > 偏好设置 > 插件** 启用 **MCP (Industrial CG Platform)**。交互工具还需在插件偏好设置中启动桥接，默认地址 `localhost:9877`。自动启动需要 Blender 的 **Allow Online Access** 权限；离线模式下桥接保持停止，Blender 仍可正常使用。后台 `_for_cli` 工具通过 `BLENDER_PATH` 启动 Blender，无需运行桥接。
 
 ## MCP client / 客户端配置
 
@@ -47,3 +47,5 @@ Background tools read the named file from disk only when the initial bridge conn
 后台工具仅在初次桥接连接明确被拒绝时读取磁盘文件；同名已打开工程有未保存修改时使用临时快照。超时、响应错误或保存失败会终止请求。判断沿用 Blender 的 `bpy.data.is_dirty`，Python 修改可能不设置该标志；需要时先保存副本或直接查看交互场景。同步后台执行上限 120 秒，超时后才完成的快照不作为异步任务管理。
 
 Integrated Linux packages use the bundled `5.x/python/bin/python3.13`, the root `mcp/launcher.py`, and Linux-specific dependency wheels. The MCP menu and configuration window share the existing X11 Qt runtime. Client paths follow Linux configuration locations; actual application sessions require their own reload and trust prompts.
+
+Linux GUI: run `./industrial-cg-platform` from the extracted package. To register the application menu entry, optionally run `./industrial-cg-platform --register`; this uses Blender's normal desktop/file association registration and binds the entry to this installation. The packaged `.desktop` file is its registration template.
