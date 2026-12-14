@@ -51,8 +51,10 @@ Follow the [Blender build instructions](https://developer.blender.org/docs/handb
 
 按对应版本的官方构建说明准备工具链，先恢复资源，再运行原生依赖更新流程。保留了官方子模块和 LFS 回退逻辑，不要混用版本。源码 ZIP 不能代替完整 Git/LFS 工作副本。
 
-The optional bundled MCP bridge is disabled by default. See [MCP installation and client setup](mcp.md) for the separately installed server. Source restore checks do not replace formal package or runtime acceptance.
+The complete MCP Server and its dependencies are bundled in integrated Windows/Linux packages; the optional bridge is disabled by default. See [MCP installation and client setup](mcp.md). Source restore checks do not replace formal package or runtime acceptance.
 
-内置 MCP 桥默认关闭，独立服务器按 [MCP 安装说明](mcp.md)单独安装。源码资源恢复检查不能替代正式包和运行验收。
+Windows/Linux集成包已包含完整MCP Server与依赖；可选桥接默认关闭，按 [MCP 使用说明](mcp.md)启用。源码资源恢复检查不能替代正式包和运行验收。
 
 Linux x86_64 uses the same restoration command, which selects `build_files/utils/icp_wheels.linux.json` automatically. The pinned Qt 6.9.3 wheels target glibc 2.28; the X11 bQt fork wheel and its source are ordinary Git files. Restore with Python 3.11 or newer. The existing trusted hydrated inputs can be reused after hash verification.
+
+The approved ICP project MCP wheel and Linux application SVGs use exact ordinary-Git exceptions in `.gitattributes`. They are not restored from GitHub LFS. Other upstream and PySide/Qt resources retain the declared pinned restoration routes.
