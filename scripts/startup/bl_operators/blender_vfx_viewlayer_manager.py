@@ -182,12 +182,9 @@ class WM_OT_blender_vfx_viewlayer_manager_show(Operator):
 
     @classmethod
     def poll(cls, _context):
-        return sys.platform == "win32"
+        return sys.platform in {"win32", "linux"}
 
     def execute(self, _context):
-        if sys.platform != "win32":
-            self.report({'WARNING'}, rpt_("BQt ViewLayer Manager is only bundled for Windows builds"))
-            return {'CANCELLED'}
         if _show_extension_window(report_fn=self.report):
             return {'FINISHED'}
         return {'CANCELLED'}

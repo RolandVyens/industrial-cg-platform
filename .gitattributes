@@ -114,3 +114,5 @@ scripts/modules/_bpy_internal/assets/remote_library/*_openapi.py linguist-genera
 /release/datafiles/splash.png -filter -diff -merge -text
 /release/mcp/wheels/icp_blender_mcp-1.0.3-py3-none-any.whl -filter -diff -merge -text
 /release/mcp/wheels/icp_blender_mcp-1.0.4-py3-none-any.whl -filter -diff -merge -text
+/release/extensions/system/blender_vfx_qt_runtime/wheels/linux/bqt-2.2.0+icp.linux.1-py3-none-any.whl -filter -diff -merge -text
+/release/extensions/system/blender_vfx_qt_runtime/wheels/linux/bqt-2.2.0+icp.linux.1-source.tar.gz -filter -diff -merge -text

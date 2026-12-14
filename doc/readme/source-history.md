@@ -54,3 +54,5 @@ Follow the [Blender build instructions](https://developer.blender.org/docs/handb
 The optional bundled MCP bridge is disabled by default. See [MCP installation and client setup](mcp.md) for the separately installed server. Source restore checks do not replace formal package or runtime acceptance.
 
 内置 MCP 桥默认关闭，独立服务器按 [MCP 安装说明](mcp.md)单独安装。源码资源恢复检查不能替代正式包和运行验收。
+
+Linux x86_64 uses the same restoration command, which selects `build_files/utils/icp_wheels.linux.json` automatically. The pinned Qt 6.9.3 wheels target glibc 2.28; the X11 bQt fork wheel and its source are ordinary Git files. Restore with Python 3.11 or newer. The existing trusted hydrated inputs can be reused after hash verification.

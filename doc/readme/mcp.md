@@ -45,3 +45,5 @@ After reconnecting, check that server initialization identifies **icp-blender-mc
 Background tools read the named file from disk only when the initial bridge connection is explicitly refused. A matching open file with unsaved edits uses a temporary snapshot; timeout, malformed response or save failure stops the request. This follows Blender's `bpy.data.is_dirty`: Python edits can leave that flag unset. Save a copy or inspect the live scene directly when that distinction matters. Synchronous background execution has a 120-second limit; late snapshot completion after timeout is not managed as an asynchronous job.
 
 后台工具仅在初次桥接连接明确被拒绝时读取磁盘文件；同名已打开工程有未保存修改时使用临时快照。超时、响应错误或保存失败会终止请求。判断沿用 Blender 的 `bpy.data.is_dirty`，Python 修改可能不设置该标志；需要时先保存副本或直接查看交互场景。同步后台执行上限 120 秒，超时后才完成的快照不作为异步任务管理。
+
+Integrated Linux packages use the bundled `5.x/python/bin/python3.13`, the root `mcp/launcher.py`, and Linux-specific dependency wheels. The MCP menu and configuration window share the existing X11 Qt runtime. Client paths follow Linux configuration locations; actual application sessions require their own reload and trust prompts.

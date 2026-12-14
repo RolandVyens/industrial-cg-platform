@@ -1,0 +1,46 @@
+{
+  "wheels": [
+    {
+      "path": "release/extensions/system/blender_vfx_qt_runtime/wheels/blender_qt_stylesheet-0.0.3-py3-none-any.whl",
+      "sha256": "f89864645fb19af2e41c8895ff00ad042dd0e5c40923a5bdf176099d72769477",
+      "bytes": 45080,
+      "url": "https://files.pythonhosted.org/packages/ec/36/008533dc3738699f37a424ce33e8a6ffdcdc20a0a94877e41676bf0d917c/blender_qt_stylesheet-0.0.3-py3-none-any.whl"
+    },
+    {
+      "path": "release/extensions/system/blender_vfx_qt_runtime/wheels/packaging-26.2-py3-none-any.whl",
+      "sha256": "5fc45236b9446107ff2415ce77c807cee2862cb6fac22b8a73826d0693b0980e",
+      "bytes": 100195,
+      "url": "https://files.pythonhosted.org/packages/df/b2/87e62e8c3e2f4b32e5fe99e0b86d576da1312593b39f47d8ceef365e95ed/packaging-26.2-py3-none-any.whl"
+    },
+    {
+      "path": "release/extensions/system/blender_vfx_qt_runtime/wheels/qtpy-2.4.3-py3-none-any.whl",
+      "sha256": "72095afe13673e017946cc258b8d5da43314197b741ed2890e563cf384b51aa1",
+      "bytes": 95045,
+      "url": "https://files.pythonhosted.org/packages/69/76/37c0ccd5ab968a6a438f9c623aeecc84c202ab2fabc6a8fd927580c15b5a/QtPy-2.4.3-py3-none-any.whl"
+    },
+    {
+      "path": "release/extensions/system/blender_vfx_qt_runtime/wheels/linux/pyside6-6.9.3-cp39-abi3-manylinux_2_28_x86_64.whl",
+      "sha256": "6485aebec8eba4e55d1ec1cebe68ca1413589880cc8ccd8a49acae852ec6cfb3",
+      "bytes": 554849,
+      "url": "https://files.pythonhosted.org/packages/34/0e/1e9841cc46196c55ac3eac0b8e08044a88cc70c8cc29e9dc1e33b2ced2b7/pyside6-6.9.3-cp39-abi3-manylinux_2_28_x86_64.whl"
+    },
+    {
+      "path": "release/extensions/system/blender_vfx_qt_runtime/wheels/linux/pyside6_addons-6.9.3-cp39-abi3-manylinux_2_28_x86_64.whl",
+      "sha256": "68932327e1c33d729d79b2b94242f97b77601efe0427e757cd3fd588939ea479",
+      "bytes": 167175405,
+      "url": "https://files.pythonhosted.org/packages/17/fe/d5c67665f866b8859d02aa1a859f101a1b2fd348cb61746a3e16fd98fb20/pyside6_addons-6.9.3-cp39-abi3-manylinux_2_28_x86_64.whl"
+    },
+    {
+      "path": "release/extensions/system/blender_vfx_qt_runtime/wheels/linux/pyside6_essentials-6.9.3-cp39-abi3-manylinux_2_28_x86_64.whl",
+      "sha256": "c70d5544e892b201a677b615156fab6a0fef865e7fc287f55a0eae00a682e83f",
+      "bytes": 97495307,
+      "url": "https://files.pythonhosted.org/packages/85/e8/9396cf11a60f80175bb3c5c1d498d84e87b7af653ab4ea001acf821a3981/pyside6_essentials-6.9.3-cp39-abi3-manylinux_2_28_x86_64.whl"
+    },
+    {
+      "path": "release/extensions/system/blender_vfx_qt_runtime/wheels/linux/shiboken6-6.9.3-cp39-abi3-manylinux_2_28_x86_64.whl",
+      "sha256": "f3f5337a3a8fc660ba1462265bd9a2bdda9588f8d90fbc3d5ac4ce3134c11e59",
+      "bytes": 204927,
+      "url": "https://files.pythonhosted.org/packages/be/82/c1c6932f9849bc5e75c93c38a29419505a6e3e0037261e28f3e7ecbf2751/shiboken6-6.9.3-cp39-abi3-manylinux_2_28_x86_64.whl"
+    }
+  ]
+}
