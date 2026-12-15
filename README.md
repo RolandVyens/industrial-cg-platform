@@ -5,8 +5,6 @@ See release/text/readme.html for packaged end-user notes.
 
 # Industrial CG Platform
 
-> Full-history source: clone with `GIT_LFS_SKIP_SMUDGE=1`, then restore upstream resources and pinned PyPI wheels using the [source checkout notes](doc/readme/source-history.md). These branches do not announce a new binary release.
-
 <p align="center">
   <a href="https://cgweave.com/en/feature-tracking">
     <img src="doc/readme/development-tracking-en.svg" alt="Development Tracking — progress, releases, and roadmap" width="384">
@@ -46,17 +44,20 @@ See release/text/readme.html for packaged end-user notes.
   <a href="https://cgweave.com/en/industrial-cg-platform/releases/">Release Notes</a>
 </p>
 
+## Download and Launch
+
+[5.3.1](https://github.com/RolandVyens/industrial-cg-platform/releases/tag/industrial-cg-platform-5.3.1-r4) and [5.2.5 LTS](https://github.com/RolandVyens/industrial-cg-platform/releases/tag/industrial-cg-platform-5.2.5-r4) both include Windows and Linux packages.
+
+- **Windows x64** — Extract the ZIP and run `blender.exe`.
+- **Linux x86_64 (Beta)** — Requires glibc 2.28 or newer. Extract the archive ending in `-linux-x64-beta.tar.xz` and run `./industrial-cg-platform` from the extracted folder. For optional desktop registration, install `xdg-utils` and run `./industrial-cg-platform --register`.
+
 ## Platform Highlights
 
-Industrial CG Platform is the Blender VFX rendering branch for shot-based production work.
-The current public documentation is maintained on the CGWeave Industrial 3D site.
+- **Environment Fog** — Use the **Atmosphere Volume** node in the World shader for scattering and absorption with Point, Spot, Area and Sun lights. It supports procedural Density and Color inputs, lightgroup volume passes, and Alpha-only, Simple and Physical Deep EXR output on CPU and OptiX.
+- **Light Motion Blur** — Sample animated Point, Spot, Area and Sun lights over the shutter interval, including transforms and supported light and shader parameters. Use Blender's existing object Motion Blur and Steps controls. Area portals are excluded.
+- **Built-in MCP** — Connect Claude Desktop, Cursor, VS Code Copilot or Codex to Blender. Both platforms include the MCP server (`icp-blender-mcp` 1.0.6), its dependencies and the bridge. No separate Python or server installation is needed.
 
-The Windows 5.2.5 LTS and 5.3.1 releases also include:
-
-- **Environment Fog:** fast atmospheric scattering and absorption with Point, Spot, Area and Sun lights, procedural Density/Color inputs, lightgroup volume passes, and Alpha-only, Simple and Physical Deep EXR output on CPU and OptiX.
-- **Light Motion Blur:** shutter-time sampling for animated Point, Spot, Area and Sun lights, including supported light parameters and shader inputs. Motion Blur and Steps use Blender's existing object controls; Area portals are excluded.
-
-The packages also include the optional **MCP (Industrial CG Platform)** bridge, disabled by default. Enable it in **Edit > Preferences > Add-ons** and install and configure the external `icp-blender-mcp` server separately. See the [installation and client setup guide](doc/readme/mcp.md), including the pinned server source and offline behavior.
+The **MCP** menu is always available in the top bar. The bridge is disabled by default. Opening **MCP > Configure...** enables the add-on without starting the bridge. With **Allow Online Access** enabled, click **Start** to listen on `localhost:9877`, then **Add** or **Copy Config** for your client. To keep startup manual on future launches, turn off **Auto Start** before saving preferences. See the [MCP setup guide](doc/readme/mcp.md).
 
 <table>
   <tr>
@@ -117,8 +118,7 @@ The packages also include the optional **MCP (Industrial CG Platform)** bridge, 
 
 ## Repository Notes
 
-This repository is the public continuation branch for Industrial CG Platform.
-For source builds, start with Blender's upstream build documentation and build this repository so the Industrial CG Platform rendering and UI changes are included.
+This repository preserves Blender's upstream history. To build Industrial CG Platform from source, clone with `GIT_LFS_SKIP_SMUDGE=1` and follow the [source checkout notes](doc/readme/source-history.md) to restore Blender resources and pinned PyPI wheels before building.
 
 - [Blender Build Instructions](https://developer.blender.org/docs/handbook/building_blender/)
 - [Blender Developer Documentation](https://developer.blender.org/docs/)
