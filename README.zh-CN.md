@@ -5,8 +5,6 @@ See release/text/readme.html for packaged end-user notes.
 
 # Industrial CG Platform
 
-> 完整历史源码：先用 `GIT_LFS_SKIP_SMUDGE=1` 克隆，再按[源码获取说明](doc/readme/source-history.md)从 Blender 上游和 PyPI 恢复资源。此分支不代表新二进制版本已经发布。
-
 <p align="center">
   <a href="https://cgweave.com/zh/feature-tracking">
     <img src="doc/readme/development-tracking-zh.svg" alt="开发追踪 — 开发进度、发布里程碑与路线图" width="384">
@@ -46,17 +44,20 @@ See release/text/readme.html for packaged end-user notes.
   <a href="https://cgweave.com/zh/industrial-cg-platform/releases/">版本发布记录</a>
 </p>
 
+## 下载与启动
+
+[5.3.1](https://github.com/RolandVyens/industrial-cg-platform/releases/tag/industrial-cg-platform-5.3.1-r4) 和 [5.2.5 LTS](https://github.com/RolandVyens/industrial-cg-platform/releases/tag/industrial-cg-platform-5.2.5-r4) 均提供 Windows 和 Linux 安装包。
+
+- **Windows x64** — 解压 ZIP 后运行 `blender.exe`。
+- **Linux x86_64（Beta）** — 需要 glibc 2.28 或更高版本。解压以 `-linux-x64-beta.tar.xz` 结尾的压缩包，在解压目录中运行 `./industrial-cg-platform`。如需注册桌面入口，请安装 `xdg-utils` 后运行 `./industrial-cg-platform --register`。
+
 ## 平台重点
 
-Industrial CG Platform 是面向镜头生产的 Blender VFX 渲染分支。
-当前公开文档维护在 CGWeave Industrial 3D 网站。
+- **环境雾（Environment Fog）** — 在世界着色器中使用 **Atmosphere Volume** 节点，模拟点光、聚光、面光和太阳光下的雾散射与吸收。支持 Density 和 Color 程序节点输入、灯组体积通道，以及 CPU 和 OptiX 下的 Alpha-only、Simple、Physical Deep EXR 输出。
+- **灯光运动模糊** — 在快门时间内采样点光、聚光、面光和太阳光的变换动画，以及支持的灯光参数和着色器参数动画。沿用 Blender 现有的物体 Motion Blur 与 Steps 设置，Area Portal 不参与。
+- **内置 MCP** — 可将 Claude Desktop、Cursor、VS Code Copilot 或 Codex 接入 Blender。两个平台均已包含 MCP 服务器（`icp-blender-mcp` 1.0.6）、依赖和桥接插件，无需另装 Python 或服务器。
 
-Windows 5.2.5 LTS 和 5.3.1 同时新增：
-
-- **环境雾（Environment Fog）**：支持点光、聚光、面光和太阳光的快速雾散射与吸收，Density/Color 程序节点、灯组体积通道，以及 CPU/OptiX 下的 Alpha-only、Simple、Physical Deep EXR 输出。
-- **灯光运动模糊**：在快门时间内采样点光、聚光、面光和太阳光的运动，以及支持的灯光参数和材质输入动画。沿用 Blender 现有的物体 Motion Blur 与 Steps 设置，Area Portal 不参与。
-
-发布包同时内置 **MCP (Industrial CG Platform)** 桥接插件，默认关闭。在 **编辑 > 偏好设置 > 插件** 中启用，再按[安装与客户端配置](doc/readme/mcp.md)安装独立服务器；说明包含固定源码版本和离线行为。
+顶部 **MCP** 菜单始终可见，桥接插件默认关闭。首次打开 **MCP > 配置…** 会启用插件，此时尚未开始监听。在 Blender 中允许在线访问后，点击 **启动** 即可监听 `localhost:9877`，再为所用客户端选择 **添加** 或 **复制配置**。如需以后也手动启动，请在保存偏好设置前关闭 **自动启动**。详见 [MCP 使用说明](doc/readme/mcp.md)。
 
 <table>
   <tr>
@@ -117,8 +118,7 @@ Windows 5.2.5 LTS 和 5.3.1 同时新增：
 
 ## 仓库说明
 
-这个仓库是 Industrial CG Platform 的公开 continuation 分支。
-如果需要从源码构建，请先参考 Blender 上游构建文档，并构建本仓库以包含 Industrial CG Platform 的渲染与 UI 改动。
+本仓库保留 Blender 的完整上游历史。从源码构建 Industrial CG Platform 时，请先用 `GIT_LFS_SKIP_SMUDGE=1` 克隆，再按[源码获取说明](doc/readme/source-history.md)恢复 Blender 上游资源和指定版本的 PyPI 依赖包。
 
 - [Blender Build Instructions](https://developer.blender.org/docs/handbook/building_blender/)
 - [Blender Developer Documentation](https://developer.blender.org/docs/)
