@@ -1,60 +1,115 @@
-# Full-history source / 完整历史源码
+# Full-History Source Checkout
 
-`history/5.2.5` and `history/5.3.1` preserve Blender upstream ancestry. Binary packages are qualified separately and announced on the Releases page. Existing release tags and Releases are preserved.
+[简体中文说明](#完整历史源码获取说明)
 
-这两条分支保留 Blender 官方祖先历史。安装包单独验收，发布状态以 Releases 页面为准；保留旧 Tag 和 Release。
+`main` (current latest line, 5.3.x) and `release/5.2-lts` (5.2 LTS line) preserve Blender's full upstream Git ancestry. Prebuilt binary packages are qualified separately and published on the [Releases](https://github.com/RolandVyens/industrial-cg-platform/releases) page; earlier release tags and packages remain preserved.
 
-## Clone without automatic LFS downloads / 先克隆 Git 历史
+## 1. Clone Without Automatic LFS Downloads
 
-Install Git LFS. In PowerShell, use:
+Install Git LFS, then clone with LFS smudge skipped so Git does not attempt to pull upstream objects from GitHub LFS.
+
+In PowerShell:
 
 ```powershell
 $env:GIT_LFS_SKIP_SMUDGE = '1'
-git clone --branch history/5.3.1 https://github.com/RolandVyens/industrial-cg-platform.git
+git clone --branch main https://github.com/RolandVyens/industrial-cg-platform.git
 $env:GIT_LFS_SKIP_SMUDGE = $null
 cd industrial-cg-platform
 git lfs install --local
 ```
 
-In a POSIX shell, prefix the clone command with `GIT_LFS_SKIP_SMUDGE=1`. Select `history/5.2.5` for the LTS candidate. The branch does not depend on newly uploaded GitHub LFS payloads. Cloning with smudge skipped only obtains pointers; restore the resources below before building.
+In a POSIX shell, prefix `git clone` with `GIT_LFS_SKIP_SMUDGE=1`. Use `release/5.2-lts` for the LTS branch. Because cloning with smudge skipped leaves LFS pointers in place, restore the resources below before building.
 
-先安装 Git LFS，再按上例跳过自动下载。LTS 使用 `history/5.2.5`。源码候选不依赖新增的 GitHub LFS 实体；拿到指针后仍须恢复下面的资源。
+## 2. Restore Pinned Qt Wheels
 
-## Restore the eight Qt wheels / 恢复 Qt 依赖
+Requires Python 3.11 or newer:
 
 ```sh
 python build_files/utils/icp_restore_wheels.py
 ```
 
-The helper downloads the eight pinned PyPI distributions, verifies their SHA-256 and length against `build_files/utils/icp_wheels.json`, then uses native Git LFS to populate the local cache and working files. It does not contact GitHub LFS. License notices and original source links remain under `release/extensions/system/blender_vfx_qt_runtime/`.
+- On **Windows**, this reads `build_files/utils/icp_wheels.json` (eight pinned PyPI distributions).
+- On **Linux x86_64**, the same command automatically selects `build_files/utils/icp_wheels.linux.json` (pinned Qt 6.9.3 wheels targeting Rocky Linux 8+ / glibc 2.28; the X11 bQt fork wheel and source are ordinary Git files).
 
-脚本从清单中固定的 PyPI 地址下载 8 个原版 wheel，逐个核对尺寸和 SHA-256，再通过原生 Git LFS 写入本机缓存并恢复文件。不会上传或下载 GitHub LFS 实体；许可证和上游链接仍在对应扩展目录。
+The script downloads the pinned wheels from PyPI, verifies every file's length and SHA-256 hash, and populates the local Git LFS cache and working tree without contacting GitHub LFS. Existing trusted hydrated inputs can be reused after hash verification. License notices and upstream links remain under `release/extensions/system/blender_vfx_qt_runtime/`.
 
-## Restore Blender upstream resources / 恢复 Blender 官方资源
+## 3. Restore Blender Upstream Resources
+
+Fetch current non-test resources directly from Blender upstream (not this repository's GitHub origin):
 
 ```sh
 git -c lfs.url=https://projects.blender.org/blender/blender.git/info/lfs lfs fetch --exclude="tests/**,release/extensions/system/blender_vfx_qt_runtime/wheels/**" https://projects.blender.org/blender/blender.git HEAD
 git lfs checkout
 ```
 
-The endpoint and source are explicit: Blender upstream, not this repository's GitHub origin. This restores current non-test resources. Missing test data may be reported by checkout; it is optional for building the application. To restore current test data as well, repeat the fetch with `--exclude="release/extensions/system/blender_vfx_qt_runtime/wheels/**"`, then run checkout. Do not use an unqualified `git lfs pull` against GitHub.
+`git lfs checkout` may note that optional test data is not downloaded; it is not required to build Blender. To fetch current test data as well, repeat the fetch with `--exclude="release/extensions/system/blender_vfx_qt_runtime/wheels/**"` and run `git lfs checkout`. Do not run an unqualified `git lfs pull` against GitHub.
 
-这里明确从 Blender 官方端点恢复当前非测试资源，不从 ICP 的 GitHub origin 拉取。checkout 可能提示尚未下载测试文件；构建应用无需这些测试数据。需要当前测试数据时，按上面的第二种 exclude 范围再 fetch 和 checkout。不要直接对 GitHub origin 执行无来源限定的 `git lfs pull`。
+### Ordinary-Git Exceptions
 
-ICP splash PNGs, including earlier ICP artwork in these reconstructed branches, are ordinary Git blobs with an exception only for `/release/datafiles/splash.png`. Private Photoshop editing-history metadata has been redacted; all other PNG chunks, including image and color data, are byte-identical to the build-source artwork. Official ancestor commits and other PNG filtering rules are unchanged. The fixed eight-wheel manifest also applies to the earlier ICP commits that introduced those same wheel versions. Official historical LFS objects remain upstream references; availability of every historical asset is not implied by current-source validation.
+- `/release/datafiles/splash.png` (ICP splash artwork, with private Photoshop editing history redacted and all image/color chunks preserved byte-for-byte), the approved ICP project MCP wheel, the Linux bQt fork/source, and the Linux application SVGs use exact ordinary-Git exceptions in `.gitattributes` and do not pull from GitHub LFS.
+- All other upstream Blender and PySide/Qt assets retain their declared LFS and pinned restoration routes. Historical upstream LFS objects remain upstream references.
 
-ICP 启动图（含早期 ICP 图）使用普通 Git，仅对该精确路径例外；只脱敏 Photoshop 编辑历史中的私有信息，其余 PNG 区块（含图像和颜色数据）与构建源逐字节相同。官方祖先和其他 PNG 的过滤规则不变。早期 ICP 提交采用相同版本的 8 个 wheel，也可按固定清单恢复。官方历史资源仍依赖上游；当前源码验证不等于验证了每个历史资源。
+## 4. Build
 
-## Build / 构建
+Follow the [Blender Build Instructions](https://developer.blender.org/docs/handbook/building_blender/) for the matching version and OS. After restoring resources, run Blender's native `make update` (`make.bat update` on Windows) to prepare submodules and precompiled libraries. Do not mix dependency branches across Blender versions, and do not substitute a GitHub source ZIP for a Git/LFS checkout.
 
-Follow the [Blender build instructions](https://developer.blender.org/docs/handbook/building_blender/) for the selected version and platform. After restoring resources, use native `make update` (`make.bat update` on Windows) to prepare matching dependencies. This retains Blender's official submodules and LFS fallback. Do not mix dependency branches across versions. A source ZIP does not replace a Git/LFS checkout.
+Integrated Windows and Linux packages include the complete MCP server and dependencies; the optional bridge is disabled by default (see the [MCP setup guide](mcp.md)). Source restoration checks do not replace formal package or runtime qualification.
 
-按对应版本的官方构建说明准备工具链，先恢复资源，再运行原生依赖更新流程。保留了官方子模块和 LFS 回退逻辑，不要混用版本。源码 ZIP 不能代替完整 Git/LFS 工作副本。
+---
 
-The complete MCP Server and its dependencies are bundled in integrated Windows/Linux packages; the optional bridge is disabled by default. See [MCP installation and client setup](mcp.md). Source restore checks do not replace formal package or runtime acceptance.
+# 完整历史源码获取说明
 
-Windows/Linux集成包已包含完整MCP Server与依赖；可选桥接默认关闭，按 [MCP 使用说明](mcp.md)启用。源码资源恢复检查不能替代正式包和运行验收。
+[English Guide](#full-history-source-checkout)
 
-Linux x86_64 uses the same restoration command, which selects `build_files/utils/icp_wheels.linux.json` automatically. The pinned Qt 6.9.3 wheels target glibc 2.28; the X11 bQt fork wheel and its source are ordinary Git files. Restore with Python 3.11 or newer. The existing trusted hydrated inputs can be reused after hash verification.
+`main`（当前最新主线，5.3.x）与 `release/5.2-lts`（5.2 LTS 长期维护线）保留 Blender 的完整上游 Git 祖先历史。预编译安装包单独验收并发布在 [Releases](https://github.com/RolandVyens/industrial-cg-platform/releases) 页面，历史 Tag 与 Release 保持不变。
 
-The approved ICP project MCP wheel and Linux application SVGs use exact ordinary-Git exceptions in `.gitattributes`. They are not restored from GitHub LFS. Other upstream and PySide/Qt resources retain the declared pinned restoration routes.
+## 1. 跳过自动 LFS 下载并克隆仓库
+
+先安装 Git LFS，再按以下方式克隆，避免客户端向 GitHub LFS 拉取上游大文件。
+
+PowerShell：
+
+```powershell
+$env:GIT_LFS_SKIP_SMUDGE = '1'
+git clone --branch main https://github.com/RolandVyens/industrial-cg-platform.git
+$env:GIT_LFS_SKIP_SMUDGE = $null
+cd industrial-cg-platform
+git lfs install --local
+```
+
+在 POSIX Shell 中可在 `git clone` 前加上 `GIT_LFS_SKIP_SMUDGE=1`；LTS 版本请选择 `release/5.2-lts`。跳过 smudge 克隆后工作区仅包含 LFS 指针，构建前请先按下面两步恢复资源。
+
+## 2. 恢复固定版本的 Qt 依赖
+
+需要 Python 3.11 或更高版本：
+
+```sh
+python build_files/utils/icp_restore_wheels.py
+```
+
+- **Windows** 自动使用 `build_files/utils/icp_wheels.json`（8 个固定版本的原版 PyPI wheel）。
+- **Linux x86_64** 自动切换至 `build_files/utils/icp_wheels.linux.json`（面向 Rocky Linux 8 及以上 / glibc 2.28 的 Qt 6.9.3 wheel；X11 bQt fork wheel 与源码以普通 Git 文件存储）。
+
+脚本从清单指定的 PyPI 地址下载并逐个校验长度和 SHA-256，再通过原生 Git LFS 写入本机缓存并检出工作文件，不访问 GitHub LFS。本机已有的可信同字节文件在校验哈希后可复用。许可证与上游链接保留在 `release/extensions/system/blender_vfx_qt_runtime/`。
+
+## 3. 恢复 Blender 官方资源
+
+从 Blender 上游 LFS 端点（而非本仓库 GitHub origin）恢复当前非测试资源：
+
+```sh
+git -c lfs.url=https://projects.blender.org/blender/blender.git/info/lfs lfs fetch --exclude="tests/**,release/extensions/system/blender_vfx_qt_runtime/wheels/**" https://projects.blender.org/blender/blender.git HEAD
+git lfs checkout
+```
+
+`git lfs checkout` 可能提示未下载可选测试数据，构建应用本身不需要测试集。如需一并恢复当前测试数据，可将 `--exclude` 改为 `"release/extensions/system/blender_vfx_qt_runtime/wheels/**"` 后再执行 `fetch` 与 `checkout`。请勿直接对 GitHub origin 执行无来源限定的 `git lfs pull`。
+
+### 普通 Git 路径例外
+
+- ICP 启动图 `/release/datafiles/splash.png`（仅脱敏 Photoshop 私有编辑历史，图像与色彩区块逐字节一致）、经批准的 ICP MCP wheel、Linux bQt fork/源码以及 Linux 应用图标 SVG 在 `.gitattributes` 中采用精确路径的普通 Git 例外，不依赖 GitHub LFS。
+- 其余官方 Blender 与 PySide/Qt 资源均保留各自声明的 LFS 与清单恢复路径；官方历史 LFS 对象仍依赖上游维护。
+
+## 4. 构建
+
+按对应版本与操作系统的 [Blender 官方构建说明](https://developer.blender.org/docs/handbook/building_blender/) 准备工具链。完成上述资源恢复后，再运行原生 `make update`（Windows 为 `make.bat update`）拉取匹配依赖与子模块。请勿跨版本混用依赖分支，也不要用源码 ZIP 代替完整 Git/LFS 工作副本。
+
+Windows 与 Linux 集成包已内置完整 MCP 服务器与依赖，可选桥接默认关闭（详见 [MCP 使用说明](mcp.md)）。源码资源恢复检查不能替代正式安装包与运行时验收。
