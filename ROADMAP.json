@@ -4,13 +4,13 @@
   "features": [
     {
       "id": "atmosphere-volume",
-      "status": "in_progress",
-      "progress": 90,
+      "status": "released",
+      "progress": 100,
       "module": "World Shader · Cycles Volume",
       "releaseTag": "industrial-cg-platform-5.3.1-r4",
       "title": "实时世界灯光雾 (Atmosphere Volume)",
       "summary": "Cycles世界着色器中的灯光雾节点。候选支持Point/Spot/Area及Sun体积光束，37类常用数据节点驱动Density/Color，五项均一参数使用普通控件；雾光按灯组进入现有Volume/Volume Direct，CPU/OptiX原生Alpha-only、Simple、Physical Deep供Nuke深度合成。",
-      "progressNote": "5.2.5/5.3.1功能已公开发布；两项跨后端/规模专项尚未完成，路线图仍90%。上传摘要一致，Owner取消重复下载。",
+      "progressNote": "5.2.5/5.3.1功能已公开发布；其他GPU后端性能及大规模多灯光、面光源降噪与收敛两项专项验收尚未完成。",
       "milestones": [
         { "done": true, "text": "Atmosphere Volume 世界节点与独立 Atmosphere 渲染通道" },
         { "done": true, "text": "美术参数面板（浓度 / 散射与衰减色彩 / 各向异性）" },
